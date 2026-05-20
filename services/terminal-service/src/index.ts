@@ -102,14 +102,18 @@ export class TerminalService {
   }
 
   private assertSafeCommand(command: string) {
+    // We use custom boundaries instead of \b because \b does not match after '/' or other non-word chars.
+    // This prevents bypasses like "rm -rf /; ls" or "rm -rf / ".
+    const start = "(?:^|[\\s;&|])";
+    const end = "(?:[\\s;&|]|$)";
     const blockedPatterns = [
-      /\brm\s+-rf\s+\/\b/i,
-      /\bshutdown\b/i,
-      /\breboot\b/i,
-      /\bformat\b/i,
-      /\bdel\s+\/f\s+\/s\s+\/q\b/i,
-      /\bmkfs\b/i,
-      /\bdiskpart\b/i
+      new RegExp(`${start}rm\\s+-rf\\s+\\/${end}`, "i"),
+      new RegExp(`${start}shutdown${end}`, "i"),
+      new RegExp(`${start}reboot${end}`, "i"),
+      new RegExp(`${start}format${end}`, "i"),
+      new RegExp(`${start}del\\s+\\/f\\s+\\/s\\s+\\/q${end}`, "i"),
+      new RegExp(`${start}mkfs${end}`, "i"),
+      new RegExp(`${start}diskpart${end}`, "i")
     ];
     const matched = blockedPatterns.find((pattern) => pattern.test(command));
     if (matched) {
