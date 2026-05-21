@@ -94,7 +94,15 @@ export class TerminalService {
   private resolveCwd(cwd: string) {
     const resolved = path.resolve(cwd);
     const allowedRoot = this.workspaceRoot();
-    if (!resolved.startsWith(allowedRoot) && !resolved.startsWith(path.resolve("."))) {
+    const currentRoot = path.resolve(".");
+
+    const relativeToAllowed = path.relative(allowedRoot, resolved);
+    const isInsideAllowed = !relativeToAllowed.startsWith("..") && !path.isAbsolute(relativeToAllowed);
+
+    const relativeToCurrent = path.relative(currentRoot, resolved);
+    const isInsideCurrent = !relativeToCurrent.startsWith("..") && !path.isAbsolute(relativeToCurrent);
+
+    if (!isInsideAllowed && !isInsideCurrent) {
       throw new Error(`Terminal cwd "${resolved}" is outside the allowed workspace root.`);
     }
 
@@ -103,13 +111,13 @@ export class TerminalService {
 
   private assertSafeCommand(command: string) {
     const blockedPatterns = [
-      /\brm\s+-rf\s+\/\b/i,
-      /\bshutdown\b/i,
-      /\breboot\b/i,
-      /\bformat\b/i,
-      /\bdel\s+\/f\s+\/s\s+\/q\b/i,
-      /\bmkfs\b/i,
-      /\bdiskpart\b/i
+      /(?:^|[\s;&|])rm\s+-rf\s+\/(?:[\s;&|]|$)/i,
+      /(?:^|[\s;&|])shutdown(?:[\s;&|]|$)/i,
+      /(?:^|[\s;&|])reboot(?:[\s;&|]|$)/i,
+      /(?:^|[\s;&|])format(?:[\s;&|]|$)/i,
+      /(?:^|[\s;&|])del\s+\/f\s+\/s\s+\/q(?:[\s;&|]|$)/i,
+      /(?:^|[\s;&|])mkfs(?:[\s;&|]|$)/i,
+      /(?:^|[\s;&|])diskpart(?:[\s;&|]|$)/i
     ];
     const matched = blockedPatterns.find((pattern) => pattern.test(command));
     if (matched) {

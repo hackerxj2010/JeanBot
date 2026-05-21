@@ -27,8 +27,7 @@ const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS
   const values = Array.from({
     length: dimensions
   }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
+    return seededUnitValue(hash, index) * 2 - 1;
   });
   return normalizeVector(values);
 };
@@ -43,7 +42,10 @@ const normalizeVector = (values: number[]) => {
     return values.map(() => 0);
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  return values.map((value) => {
+    const normalized = value / magnitude;
+    return Math.round(normalized * 1e8) / 1e8;
+  });
 };
 
 const toEmbeddingVectorRecord = (
