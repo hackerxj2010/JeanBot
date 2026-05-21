@@ -11,7 +11,12 @@ import {
 import path from "node:path";
 
 const sanitizeSegment = (segment: string) => {
-  return segment.replace(/[<>:"|?*]/g, "_");
+  const sanitized = segment.replace(/[<>:"|?*]/g, "_");
+  if (sanitized === "." || sanitized === "..") {
+    return "_";
+  }
+
+  return sanitized;
 };
 
 const walkJsonFiles = (directory: string, files: string[] = []) => {
@@ -49,12 +54,20 @@ export class LocalJsonStore<T> {
 
   private toPath(key: string) {
     const relative = key
-      .split("/")
+      .split(/[/\\]/)
       .filter(Boolean)
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const resolvedPath = path.join(this.baseDirectory, `${relative}.json`);
+    const absoluteBase = path.resolve(this.baseDirectory);
+    const absoluteResolved = path.resolve(resolvedPath);
+
+    if (!absoluteResolved.startsWith(absoluteBase)) {
+      throw new Error(`Invalid document key: ${key}`);
+    }
+
+    return resolvedPath;
   }
 
   private readPath(filePath: string) {

@@ -101,11 +101,25 @@ async def run_shell(args: argparse.Namespace):
             last_result = await service.execute_payload(payload)
 
             print(f"\nStatus: {last_result.status}")
+
+            # Mission step breakdown
+            completed = [r for r in last_result.step_reports if r.diagnostics and r.diagnostics.failure_class == "none"]
+            failed = [r for r in last_result.step_reports if not r.diagnostics or r.diagnostics.failure_class != "none"]
+            print(f"Progress: {len(completed)}/{len(last_result.step_reports)} steps completed successfully")
+
             print(f"Summary: {last_result.verification_summary}")
+
             if last_result.artifacts:
-                print(f"Artifacts: {len(last_result.artifacts)}")
+                print(f"\nArtifacts ({len(last_result.artifacts)}):")
                 for artifact in last_result.artifacts:
-                    print(f"  - {artifact.title}: {artifact.path}")
+                    # Make path relative to workspace root for cleaner output if possible
+                    try:
+                        rel_path = Path(artifact.path).relative_to(args.workspace_root)
+                        path_display = f"./{rel_path}"
+                    except ValueError:
+                        path_display = artifact.path
+                    print(f"  [{artifact.kind.upper()}] {artifact.title}")
+                    print(f"    Path: {path_display}")
 
         except KeyboardInterrupt:
             print("\nInterrupt received, type 'exit' to quit.")
