@@ -21,6 +21,10 @@ def build_parser() -> argparse.ArgumentParser:
     execute_parser.add_argument("--mission-file", required=True, help="Mission payload JSON file")
     execute_parser.add_argument("--workspace-root", required=True, help="Workspace root path")
 
+    plan_parser = subparsers.add_parser("plan", help="Plan a mission without executing it")
+    plan_parser.add_argument("--mission-file", required=True, help="Mission payload JSON file")
+    plan_parser.add_argument("--workspace-root", required=True, help="Workspace root path")
+
     finalize_parser = subparsers.add_parser(
         "finalize-distributed",
         help="Finalize a distributed mission payload with active_execution",
@@ -125,6 +129,10 @@ async def run_command(args: argparse.Namespace) -> dict:
 
     service = MissionExecutorService(workspace_root=args.workspace_root)
     payload = service.load_payload(args.mission_file)
+    if args.command == "plan":
+        plan_result = service.plan_mission(payload)
+        return {"command": "plan", "plan": plan_result}
+
     if args.command == "execute":
         result = await service.execute_payload(payload)
     elif args.command == "finalize-distributed":

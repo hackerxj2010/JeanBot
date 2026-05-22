@@ -131,6 +131,26 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    def plan_mission(self, mission_payload: dict[str, Any]) -> dict[str, Any]:
+        bundle = self.build_bundle(mission_payload)
+        plan = bundle.record.plan
+        return {
+            "mission_id": bundle.record.objective.id,
+            "title": bundle.record.objective.title,
+            "objective": bundle.record.objective.objective,
+            "steps": [
+                {
+                    "id": step.id,
+                    "title": step.title,
+                    "description": step.description,
+                    "capability": step.capability,
+                    "depends_on": step.depends_on,
+                }
+                for step in plan.steps
+            ] if plan else [],
+            "summary": f"Plan for {bundle.record.objective.title} with {len(plan.steps) if plan else 0} steps.",
+        }
+
     async def finalize_distributed_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
         bundle = self.build_bundle(mission_payload)
         bundle.record.active_execution = self._build_active_execution(mission_payload)
