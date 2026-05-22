@@ -12,25 +12,29 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+const contentHashFor = (value: string) => crypto.hash("sha256", normalizeText(value), "hex");
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
+  const digest = crypto.hash("sha256", `${seed}:${index}`, "buffer");
+  // Robust reading of the 32-bit integer regardless of whether digest is a Buffer or Uint8Array
+  const int = digest instanceof Buffer ? digest.readUInt32BE(0) : new DataView(digest.buffer, digest.byteOffset, digest.byteLength).getUint32(0);
   return int / 0xffffffff;
 };
 
+/**
+ * Rounds a number to 8 decimal places using a fast mathematical approach.
+ * Matches toFixed(8) behavior for both positive and negative numbers.
+ */
+const round8 = (value: number) => Math.sign(value) * Math.round(Math.abs(value) * 1e8) / 1e8;
+
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
-  const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
-  return normalizeVector(values);
+  const hash = contentHashFor(text);
+  return Array.from(
+    {
+      length: dimensions
+    },
+    (_, index) => seededUnitValue(hash, index) * 2 - 1
+  );
 };
 
 const normalizeVector = (values: number[]) => {
@@ -43,7 +47,8 @@ const normalizeVector = (values: number[]) => {
     return values.map(() => 0);
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const invMagnitude = 1 / magnitude;
+  return values.map((value) => round8(value * invMagnitude));
 };
 
 const toEmbeddingVectorRecord = (
@@ -127,7 +132,7 @@ const callOpenAiEmbeddings = async (
   const data = payload.data ?? [];
   return data
     .sort((left, right) => (left.index ?? 0) - (right.index ?? 0))
-    .map((record) => normalizeVector(record.embedding ?? []));
+    .map((record) => record.embedding ?? []);
 };
 
 const embedBatchLive = async (
