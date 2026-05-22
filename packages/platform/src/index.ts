@@ -202,8 +202,17 @@ export const assertInternalRequest = (
   headers: Record<string, string | string[] | undefined>,
   token = loadPlatformConfig().internalServiceToken
 ) => {
-  const internalToken = headers["x-jeanbot-internal-token"];
-  if (!internalToken || internalToken !== token) {
+  const rawHeader = headers["x-jeanbot-internal-token"];
+  const internalToken = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+
+  if (!internalToken || !token) {
+    throw new Error("Unauthorized internal service request.");
+  }
+
+  const providedHash = crypto.createHash("sha256").update(internalToken).digest();
+  const expectedHash = crypto.createHash("sha256").update(token).digest();
+
+  if (!crypto.timingSafeEqual(providedHash, expectedHash)) {
     throw new Error("Unauthorized internal service request.");
   }
 };
