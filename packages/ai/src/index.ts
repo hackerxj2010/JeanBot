@@ -13,22 +13,22 @@ const MAX_RETRIES = 2;
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
 const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+  crypto.hash("sha256", value);
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
+  const digest = crypto.hash("sha256", `${seed}:${index}`, "buffer");
+  // In some environments digest might be Uint8Array instead of Buffer
+  const view = new DataView(digest.buffer, digest.byteOffset, digest.byteLength);
+  const int = view.getUint32(0);
   return int / 0xffffffff;
 };
 
-const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
-  const normalized = normalizeText(text);
+const syntheticVector = (normalized: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const hash = contentHashFor(normalized);
   const values = Array.from({
     length: dimensions
   }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
+    return seededUnitValue(hash, index) * 2 - 1;
   });
   return normalizeVector(values);
 };
@@ -43,7 +43,10 @@ const normalizeVector = (values: number[]) => {
     return values.map(() => 0);
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  return values.map((value) => {
+    const raw = value / magnitude;
+    return Math.round(raw * 1e8) / 1e8;
+  });
 };
 
 const toEmbeddingVectorRecord = (
@@ -242,4 +245,4 @@ export const cosineSimilarity = (left: number[] | undefined, right: number[] | u
 };
 
 export const normalizeEmbeddingText = normalizeText;
-export const embeddingContentHash = contentHashFor;
+export const embeddingContentHash = (value: string) => contentHashFor(normalizeText(value));
