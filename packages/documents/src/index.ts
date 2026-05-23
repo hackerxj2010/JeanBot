@@ -43,18 +43,26 @@ const blockingSleep = (durationMs: number) => {
 };
 
 export class LocalJsonStore<T> {
+  private readonly resolvedBase: string;
+
   constructor(private readonly baseDirectory: string) {
-    mkdirSync(baseDirectory, { recursive: true });
+    this.resolvedBase = path.resolve(baseDirectory);
+    mkdirSync(this.resolvedBase, { recursive: true });
   }
 
   private toPath(key: string) {
     const relative = key
       .split("/")
-      .filter(Boolean)
+      .filter((segment) => segment && segment !== ".." && segment !== ".")
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const finalPath = path.resolve(this.resolvedBase, `${relative}.json`);
+    if (!finalPath.startsWith(this.resolvedBase)) {
+      throw new Error(`Invalid storage key: "${key}"`);
+    }
+
+    return finalPath;
   }
 
   private readPath(filePath: string) {
@@ -104,7 +112,7 @@ export class LocalJsonStore<T> {
   }
 
   list() {
-    return walkJsonFiles(this.baseDirectory).flatMap((filePath) => {
+    return walkJsonFiles(this.resolvedBase).flatMap((filePath) => {
       const record = this.readPath(filePath);
       return record === undefined ? [] : [record];
     });
@@ -118,8 +126,8 @@ export class LocalJsonStore<T> {
   }
 
   clear() {
-    rmSync(this.baseDirectory, { recursive: true, force: true });
-    mkdirSync(this.baseDirectory, { recursive: true });
+    rmSync(this.resolvedBase, { recursive: true, force: true });
+    mkdirSync(this.resolvedBase, { recursive: true });
   }
 }
 
