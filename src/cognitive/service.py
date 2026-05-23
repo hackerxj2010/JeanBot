@@ -138,6 +138,46 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    def plan_mission(self, mission_payload: dict[str, Any]) -> MissionPlan:
+        bundle = self.build_bundle(mission_payload)
+        plan = bundle.record.plan
+        if plan and not plan.summary:
+            plan.summary = (
+                f"JeanBot will execute the mission '{bundle.record.objective.title}' "
+                f"across {len(plan.steps)} planned steps."
+            )
+        return plan
+
+    def get_mission_run_summary(self, mission_id: str) -> dict[str, Any] | None:
+        path = self._mission_dir(mission_id) / "mission-run.json"
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any] | None:
+        path = self._mission_dir(mission_id) / "mission-payload.json"
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def get_mission_state(self, mission_id: str) -> dict[str, Any] | None:
+        path = (
+            Path(self.workspace_root) / ".jeanbot" / "state" / f"mission-{mission_id}.json"
+        )
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def list_missions(self) -> list[str]:
+        missions_dir = Path(self.workspace_root) / ".jeanbot" / "missions"
+        if not missions_dir.exists():
+            return []
+        return sorted([d.name for d in missions_dir.iterdir() if d.is_dir()], reverse=True)
+
+    def get_last_mission_id(self) -> str | None:
+        missions = self.list_missions()
+        return missions[0] if missions else None
+
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
 

@@ -71,6 +71,7 @@ class MissionStep:
 class MissionPlan:
     version: int = 1
     steps: list[MissionStep] = field(default_factory=list)
+    summary: str = ""
 
 
 @dataclass
