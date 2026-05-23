@@ -94,11 +94,25 @@ export class TerminalService {
   private resolveCwd(cwd: string) {
     const resolved = path.resolve(cwd);
     const allowedRoot = this.workspaceRoot();
-    if (!resolved.startsWith(allowedRoot) && !resolved.startsWith(path.resolve("."))) {
-      throw new Error(`Terminal cwd "${resolved}" is outside the allowed workspace root.`);
+
+    const isInside = (root: string, target: string) => {
+      const rel = path.relative(root, target);
+      return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+    };
+
+    if (isInside(allowedRoot, resolved)) {
+      return resolved;
     }
 
-    return resolved;
+    // Only allow project root if allowedRoot was the default "workspace"
+    if (!process.env.JEANBOT_ALLOWED_WORKSPACE_ROOT) {
+      const projectRoot = path.resolve(".");
+      if (isInside(projectRoot, resolved)) {
+        return resolved;
+      }
+    }
+
+    throw new Error(`Terminal cwd "${resolved}" is outside the allowed workspace root.`);
   }
 
   private assertSafeCommand(command: string) {
