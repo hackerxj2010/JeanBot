@@ -13,42 +13,57 @@ const MAX_RETRIES = 2;
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
 const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+  crypto.hash("sha256", normalizeText(value));
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
+  const digest = crypto.hash("sha256", `${seed}:${index}`, "buffer");
+  // Use DataView for zero-copy integer reading from the Uint8Array/Buffer
+  const view = new DataView(digest.buffer, digest.byteOffset, digest.byteLength);
+  const int = view.getUint32(0);
   return int / 0xffffffff;
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  const values = new Float64Array(dimensions);
+  for (let i = 0; i < dimensions; i++) {
+    const centered = seededUnitValue(hash, i) * 2 - 1;
+    values[i] = centered;
+  }
   return normalizeVector(values);
 };
 
-const normalizeVector = (values: number[]) => {
+const normalizeVector = (values: number[] | Float64Array) => {
   if (values.length === 0) {
-    return values;
+    return values as number[];
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+  let sum = 0;
+  for (let i = 0; i < values.length; i++) {
+    sum += values[i] * values[i];
+  }
+
+  const magnitude = Math.sqrt(sum);
   if (magnitude === 0) {
-    return values.map(() => 0);
+    return Array.from(values).map(() => 0);
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const invMag = 1 / magnitude;
+  const result = new Array(values.length);
+  for (let i = 0; i < values.length; i++) {
+    // Optimization: avoid toFixed(8) by using numerical rounding
+    // Math.sign * Math.round(Math.abs) is used to match toFixed's rounding behavior for negative numbers
+    const x = values[i] * invMag;
+    result[i] = Math.sign(x) * Math.round(Math.abs(x) * 1e8) / 1e8;
+  }
+
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
   text: string,
-  values: number[],
+  values: number[] | Float64Array,
   provider: EmbeddingProvider,
   model: string
 ): EmbeddingVectorRecord => ({
@@ -243,3 +258,4 @@ export const cosineSimilarity = (left: number[] | undefined, right: number[] | u
 
 export const normalizeEmbeddingText = normalizeText;
 export const embeddingContentHash = contentHashFor;
+export { normalizeVector, syntheticVector };
