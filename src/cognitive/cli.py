@@ -33,6 +33,10 @@ def build_parser() -> argparse.ArgumentParser:
     shell_parser.add_argument("--workspace-id", default="workspace-interactive", help="Workspace ID")
     shell_parser.add_argument("--mode", choices=["local", "live"], default="local", help="Execution mode")
 
+    status_parser = subparsers.add_parser("status", help="Show mission status and metrics")
+    status_parser.add_argument("--workspace-root", required=True, help="Workspace root path")
+    status_parser.add_argument("--mission-id", help="Mission ID (defaults to last mission)")
+
     return parser
 
 
@@ -51,6 +55,13 @@ async def run_shell(args: argparse.Namespace):
     mission_id = f"shell-{uuid.uuid4().hex[:8]}"
     history: list[str] = []
 
+    # ANSI colors
+    GREEN = "\033[92m"
+    RED = "\033[91m"
+    YELLOW = "\033[93m"
+    RESET = "\033[0m"
+    BOLD = "\033[1m"
+
     while True:
         try:
             line = input("\njeanbot> ").strip()
@@ -65,6 +76,7 @@ async def run_shell(args: argparse.Namespace):
                 print("Commands:")
                 print("  help              Show this help")
                 print("  history           Show command history")
+                print("  status            Show status of the last mission")
                 print("  exit | quit       Exit shell")
                 print("  <objective>       Plan and execute a mission")
                 print("  refine <feedback> Refine the last mission result with feedback")
@@ -73,6 +85,21 @@ async def run_shell(args: argparse.Namespace):
             if line.lower() == "history":
                 for i, cmd in enumerate(history, 1):
                     print(f"  {i:3}  {cmd}")
+                continue
+
+            if line.lower() == "status":
+                if not last_result:
+                    print("No mission executed yet.")
+                else:
+                    status_color = GREEN if last_result.status == "completed" else RED
+                    print(f"\n{BOLD}Last Mission Status:{RESET}")
+                    print(f"  ID: {last_result.mission_id}")
+                    print(f"  Status: {status_color}{last_result.status}{RESET}")
+                    print(f"  Summary: {last_result.verification_summary}")
+                    if last_result.artifacts:
+                        print(f"  Artifacts: {len(last_result.artifacts)}")
+                        for art in last_result.artifacts:
+                            print(f"    - {art.title}: {art.path}")
                 continue
 
             if line.lower().startswith("refine "):
@@ -85,25 +112,37 @@ async def run_shell(args: argparse.Namespace):
                     f"Previous summary: {last_result.verification_summary}"
                 )
                 title = f"Refinement: {feedback[:30]}..."
+                # Keep the same mission_id for refinement context
+                current_mission_id = last_result.mission_id
             else:
                 objective = line
                 title = f"Mission: {line[:30]}..."
+                current_mission_id = f"shell-{uuid.uuid4().hex[:8]}"
 
             payload = {
-                "mission_id": mission_id,
+                "mission_id": current_mission_id,
                 "workspace_id": args.workspace_id,
                 "title": title,
                 "objective": objective,
                 "mode": args.mode,
             }
 
-            print(f"Executing: {title}")
+            print(f"Executing: {BOLD}{title}{RESET} ({current_mission_id})")
             last_result = await service.execute_payload(payload)
 
-            print(f"\nStatus: {last_result.status}")
+            status_color = GREEN if last_result.status == "completed" else RED
+            print(f"\nStatus: {status_color}{last_result.status}{RESET}")
             print(f"Summary: {last_result.verification_summary}")
+
+            if last_result.step_reports:
+                print(f"\n{BOLD}Step Breakdown:{RESET}")
+                for report in last_result.step_reports:
+                    step_status = "✓" if report.diagnostics and report.diagnostics.failure_class == "none" else "✗"
+                    step_color = GREEN if step_status == "✓" else RED
+                    print(f"  {step_color}{step_status}{RESET} {report.step_id}: {report.summary}")
+
             if last_result.artifacts:
-                print(f"Artifacts: {len(last_result.artifacts)}")
+                print(f"\n{BOLD}Artifacts ({len(last_result.artifacts)}):{RESET}")
                 for artifact in last_result.artifacts:
                     print(f"  - {artifact.title}: {artifact.path}")
 
@@ -122,6 +161,26 @@ async def run_command(args: argparse.Namespace) -> dict:
     if args.command == "shell":
         await run_shell(args)
         return {"command": "shell", "status": "exited"}
+
+    if args.command == "status":
+        service = MissionExecutorService(workspace_root=args.workspace_root)
+        mission_id = args.mission_id or service.get_last_mission_id()
+        if not mission_id:
+            return {"command": "status", "error": "No missions found in workspace."}
+
+        summary = service.get_mission_run_summary(mission_id)
+        if not summary:
+            return {"command": "status", "error": f"Mission summary not found for {mission_id}"}
+
+        return {
+            "command": "status",
+            "mission_id": mission_id,
+            "title": summary.get("mission", {}).get("title"),
+            "status": summary.get("result", {}).get("status"),
+            "verification_summary": summary.get("result", {}).get("verification_summary"),
+            "metrics": summary.get("result", {}).get("metrics"),
+            "artifact_paths": summary.get("artifact_paths", []),
+        }
 
     service = MissionExecutorService(workspace_root=args.workspace_root)
     payload = service.load_payload(args.mission_file)

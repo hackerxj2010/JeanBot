@@ -370,10 +370,13 @@ export const buildApp = () => {
       error: message
     });
 
+    const publicMessage =
+      statusCode === 500 ? "Internal Server Error" : message;
+
     void reply.status(statusCode).send({
       ok: false,
       code: isJeanbotError(error) ? error.code : "internal_error",
-      error: message
+      error: publicMessage
     });
   });
 

@@ -325,7 +325,11 @@ class MissionExecutionIntelligence:
     ) -> str:
         passed = len([r for r in reports if r.diagnostics and r.diagnostics.failure_class == "none"])
         total = len(reports)
-        return f"Verification: {passed}/{total} steps passed. Average score: {metrics.get('average_score', 0):.2f}"
+        failed_reports = [r for r in reports if r.diagnostics and r.diagnostics.failure_class != "none"]
+        summary = f"Verification: {passed}/{total} steps passed. Average score: {metrics.get('average_score', 0):.2f}"
+        if failed_reports:
+            summary += f". Failures: {', '.join(r.step_id for r in failed_reports)}"
+        return summary
 
     def build_mission_report(
         self,
@@ -354,9 +358,13 @@ class MissionExecutionIntelligence:
         ]
         
         for report in reports:
-            status = "✓" if report.diagnostics and report.diagnostics.failure_class == "none" else "✗"
+            is_success = report.diagnostics and report.diagnostics.failure_class == "none"
+            status = "✓" if is_success else "✗"
             score = report.diagnostics.overall_score if report.diagnostics else 0.0
-            lines.append(f"- {status} {report.step_id}: score={score:.2f}")
+            line = f"- {status} {report.step_id}: score={score:.2f}"
+            if not is_success and report.diagnostics:
+                line += f" (Failure: {report.diagnostics.failure_class})"
+            lines.append(line)
         
         if decision_log:
             lines.extend(["", "## Decisions", f"- {len(decision_log)} decisions logged"])
