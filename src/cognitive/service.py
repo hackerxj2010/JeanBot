@@ -365,3 +365,27 @@ class MissionExecutorService:
 
     def _mission_id(self) -> str:
         return f"py-mission-{uuid.uuid4().hex[:12]}"
+
+    def get_mission_run_summary(self, mission_id: str) -> dict[str, Any] | None:
+        path = self._mission_dir(mission_id) / "mission-run.json"
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any] | None:
+        path = self._mission_dir(mission_id) / "mission-payload.json"
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def list_missions(self) -> list[str]:
+        base_dir = Path(self.workspace_root) / ".jeanbot" / "missions"
+        if not base_dir.exists():
+            return []
+        dirs = [d for d in base_dir.iterdir() if d.is_dir()]
+        dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
+        return [d.name for d in dirs]
+
+    def get_last_mission_id(self) -> str | None:
+        missions = self.list_missions()
+        return missions[0] if missions else None
