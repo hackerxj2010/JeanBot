@@ -364,16 +364,18 @@ export const buildApp = () => {
 
   app.setErrorHandler((error, _request, reply) => {
     const message = error instanceof Error ? error.message : String(error);
-    const statusCode = isJeanbotError(error) ? error.statusCode : 500;
+    const isJeanbot = isJeanbotError(error);
+    const statusCode = isJeanbot ? error.statusCode : 500;
     captureException(error);
     logger.error("API request failed", {
-      error: message
+      error: message,
+      stack: error instanceof Error ? error.stack : undefined
     });
 
     void reply.status(statusCode).send({
       ok: false,
-      code: isJeanbotError(error) ? error.code : "internal_error",
-      error: message
+      code: isJeanbot ? error.code : "internal_error",
+      error: isJeanbot || statusCode < 500 ? message : "Internal Server Error"
     });
   });
 

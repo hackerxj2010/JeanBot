@@ -48,13 +48,20 @@ export class LocalJsonStore<T> {
   }
 
   private toPath(key: string) {
-    const relative = key
-      .split("/")
-      .filter(Boolean)
-      .map(sanitizeSegment)
-      .join(path.sep);
+    const segments = key.split("/").filter(Boolean);
+    if (segments.some((segment) => segment === "." || segment === "..")) {
+      throw new Error(`Invalid storage key segment in "${key}".`);
+    }
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const relative = segments.map(sanitizeSegment).join(path.sep);
+    const resolvedBase = path.resolve(this.baseDirectory);
+    const finalPath = path.resolve(resolvedBase, `${relative}.json`);
+
+    if (!finalPath.startsWith(resolvedBase)) {
+      throw new Error(`Path traversal attempt detected for key "${key}".`);
+    }
+
+    return finalPath;
   }
 
   private readPath(filePath: string) {
