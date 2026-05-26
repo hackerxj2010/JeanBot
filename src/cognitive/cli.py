@@ -9,6 +9,13 @@ from typing import Sequence
 
 from .service import MissionExecutorService
 
+# ANSI color codes for terminal output
+COLOR_GREEN = "\033[92m"
+COLOR_RED = "\033[91m"
+COLOR_YELLOW = "\033[93m"
+COLOR_CYAN = "\033[96m"
+COLOR_RESET = "\033[0m"
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="JeanBot Python mission runner")
@@ -53,7 +60,7 @@ async def run_shell(args: argparse.Namespace):
 
     while True:
         try:
-            line = input("\njeanbot> ").strip()
+            line = input(f"\n{COLOR_CYAN}jeanbot>{COLOR_RESET} ").strip()
             if not line:
                 continue
             if line.lower() in ("exit", "quit"):
@@ -62,17 +69,44 @@ async def run_shell(args: argparse.Namespace):
             history.append(line)
 
             if line.lower() == "help":
-                print("Commands:")
+                print(f"{COLOR_CYAN}Commands:{COLOR_RESET}")
                 print("  help              Show this help")
                 print("  history           Show command history")
+                print("  status            Show status of the last mission")
+                print("  plan              Show the plan of the last mission")
                 print("  exit | quit       Exit shell")
                 print("  <objective>       Plan and execute a mission")
                 print("  refine <feedback> Refine the last mission result with feedback")
                 continue
 
             if line.lower() == "history":
+                print(f"{COLOR_CYAN}Command History:{COLOR_RESET}")
                 for i, cmd in enumerate(history, 1):
                     print(f"  {i:3}  {cmd}")
+                continue
+
+            if line.lower() == "status":
+                if not last_result:
+                    print(f"{COLOR_YELLOW}No mission has been run yet.{COLOR_RESET}")
+                    continue
+                metrics = last_result.metrics
+                status_color = COLOR_GREEN if last_result.status == "completed" else COLOR_RED
+                print(f"{COLOR_CYAN}Mission Status:{COLOR_RESET}")
+                print(f"  ID: {last_result.mission_id}")
+                print(f"  Status: {status_color}{last_result.status}{COLOR_RESET}")
+                print(f"  Progress: {metrics.get('completed_steps', 0)}/{metrics.get('total_steps', 0)} steps")
+                print(f"  Average Score: {metrics.get('average_score', 0)}")
+                continue
+
+            if line.lower() == "plan":
+                if not last_result:
+                    print(f"{COLOR_YELLOW}No mission has been run yet.{COLOR_RESET}")
+                    continue
+                print(f"{COLOR_CYAN}Mission Plan:{COLOR_RESET}")
+                for report in last_result.step_reports:
+                    diag = report.diagnostics
+                    status_icon = f"{COLOR_GREEN}✓{COLOR_RESET}" if diag and diag.failure_class == "none" else f"{COLOR_RED}✗{COLOR_RESET}"
+                    print(f"  {status_icon} {report.step_id}: {report.summary}")
                 continue
 
             if line.lower().startswith("refine "):
@@ -97,15 +131,21 @@ async def run_shell(args: argparse.Namespace):
                 "mode": args.mode,
             }
 
-            print(f"Executing: {title}")
+            print(f"{COLOR_YELLOW}Executing:{COLOR_RESET} {title}")
             last_result = await service.execute_payload(payload)
 
-            print(f"\nStatus: {last_result.status}")
-            print(f"Summary: {last_result.verification_summary}")
+            status_color = COLOR_GREEN if last_result.status == "completed" else COLOR_RED
+            print(f"\n{COLOR_CYAN}Status:{COLOR_RESET} {status_color}{last_result.status}{COLOR_RESET}")
+            print(f"{COLOR_CYAN}Summary:{COLOR_RESET} {last_result.verification_summary}")
             if last_result.artifacts:
-                print(f"Artifacts: {len(last_result.artifacts)}")
+                print(f"{COLOR_CYAN}Artifacts ({len(last_result.artifacts)}):{COLOR_RESET}")
                 for artifact in last_result.artifacts:
-                    print(f"  - {artifact.title}: {artifact.path}")
+                    try:
+                        rel_path = Path(artifact.path).relative_to(Path(args.workspace_root).absolute())
+                    except ValueError:
+                        # Fallback if path is not relative to workspace_root
+                        rel_path = artifact.path
+                    print(f"  - {artifact.title}: {rel_path}")
 
         except KeyboardInterrupt:
             print("\nInterrupt received, type 'exit' to quit.")
