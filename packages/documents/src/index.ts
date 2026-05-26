@@ -50,11 +50,20 @@ export class LocalJsonStore<T> {
   private toPath(key: string) {
     const relative = key
       .split("/")
-      .filter(Boolean)
+      .filter((s) => s && s !== "." && s !== "..")
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const resolved = path.join(this.baseDirectory, `${relative}.json`);
+    const absoluteBase = path.resolve(this.baseDirectory);
+    const absoluteResolved = path.resolve(resolved);
+
+    const relativePath = path.relative(absoluteBase, absoluteResolved);
+    if (relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
+      throw new Error(`Invalid store key: ${key}`);
+    }
+
+    return resolved;
   }
 
   private readPath(filePath: string) {
