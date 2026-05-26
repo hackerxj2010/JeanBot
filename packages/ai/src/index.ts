@@ -13,10 +13,12 @@ const MAX_RETRIES = 2;
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
 const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+  crypto.hash("sha256", normalizeText(value), "hex");
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  // Use crypto.hash for better performance in Node 22+
+  const digest = crypto.hash("sha256", `${seed}:${index}`, "buffer");
+  // Buffer.readUInt32BE is efficient for reading from the hash digest
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
@@ -24,26 +26,41 @@ const seededUnitValue = (seed: string, index: number) => {
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
-  return normalizeVector(values);
+  // Avoid intermediate rounding and normalization here as it's done in toEmbeddingVectorRecord
+  return Array.from(
+    {
+      length: dimensions
+    },
+    (_, index) => seededUnitValue(hash, index) * 2 - 1
+  );
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const len = values.length;
+  if (len === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  let sum = 0;
+  for (let i = 0; i < len; i++) {
+    const val = values[i];
+    sum += val * val;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sum);
+  if (magnitude === 0) {
+    return new Array(len).fill(0);
+  }
+
+  // Pre-calculate inverse magnitude to use multiplication instead of division in the loop
+  const invMag = 1 / magnitude;
+  const result = new Array(len);
+  for (let i = 0; i < len; i++) {
+    const val = values[i] * invMag;
+    // Faster precision rounding than toFixed(8)
+    result[i] = Math.sign(val) * Math.round(Math.abs(val) * 1e8) / 1e8;
+  }
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
@@ -52,6 +69,7 @@ const toEmbeddingVectorRecord = (
   provider: EmbeddingProvider,
   model: string
 ): EmbeddingVectorRecord => ({
+  // Centralized normalization and rounding
   values: normalizeVector(values),
   dimensions: values.length,
   provider,
@@ -127,7 +145,7 @@ const callOpenAiEmbeddings = async (
   const data = payload.data ?? [];
   return data
     .sort((left, right) => (left.index ?? 0) - (right.index ?? 0))
-    .map((record) => normalizeVector(record.embedding ?? []));
+    .map((record) => record.embedding ?? []); // Normalization happens in toEmbeddingVectorRecord
 };
 
 const embedBatchLive = async (
