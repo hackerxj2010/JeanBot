@@ -56,6 +56,7 @@ class MissionExecutorService:
     capability_risk: dict[str, str] = field(default_factory=dict)
     failure_policy: dict[str, int] = field(default_factory=dict)
     mode: str = "local"
+    on_step_update: Any | None = None
 
     def build_bundle(self, mission_payload: dict[str, Any]) -> MissionExecutionBundle:
         workspace_id = mission_payload.get("workspace_id") or mission_payload.get("workspaceId")
@@ -112,6 +113,7 @@ class MissionExecutorService:
             sub_agent_service=subagent_service,
             file_service=file_service,
             policy_service=policy_service,
+            on_step_update=self.on_step_update,
         )
         return MissionExecutionBundle(
             record=record,
@@ -125,11 +127,17 @@ class MissionExecutorService:
             policy_service=policy_service,
         )
 
-    async def execute_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
-        bundle = self.build_bundle(mission_payload)
+    async def plan_mission(self, mission_payload: dict[str, Any]) -> MissionExecutionBundle:
+        return self.build_bundle(mission_payload)
+
+    async def execute_bundle(self, bundle: MissionExecutionBundle) -> MissionRunResult:
         result = await bundle.executor.execute(bundle.record, bundle.context)
         self._persist_run_summary(bundle, result)
         return result
+
+    async def execute_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
+        bundle = await self.plan_mission(mission_payload)
+        return await self.execute_bundle(bundle)
 
     async def finalize_distributed_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
         bundle = self.build_bundle(mission_payload)

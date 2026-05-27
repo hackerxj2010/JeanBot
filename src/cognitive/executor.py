@@ -467,6 +467,7 @@ class MissionExecutor:
         sub_agent_service: SubAgentService,
         file_service: FileService,
         policy_service: PolicyService,
+        on_step_update: Any | None = None,
     ):
         self.runtime = runtime
         self.memory_service = memory_service
@@ -476,6 +477,7 @@ class MissionExecutor:
         self.policy_service = policy_service
         self.intelligence = MissionExecutionIntelligence()
         self.replanner = AdaptiveReplanner()
+        self.on_step_update = on_step_update
 
     def _require_plan(self, record: MissionRecord) -> MissionPlan:
         if not record.plan:
@@ -869,6 +871,9 @@ class MissionExecutor:
     ) -> StepOutcome:
         step_started_at = utc_now_iso()
         step.status = "running"
+
+        if self.on_step_update:
+            self.on_step_update(step, "started")
         
         await self.audit_service.record(
             "mission.step.started",
@@ -960,6 +965,9 @@ class MissionExecutor:
                 "attempts": attempts,
             },
         )
+
+        if self.on_step_update:
+            self.on_step_update(step, "completed", diagnostics)
         
         return StepOutcome(
             step=step,

@@ -98,6 +98,23 @@ class MissionExecutorServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.execution_mode, "distributed")
             self.assertEqual([report.step_id for report in result.step_reports], ["step-a", "step-b"])
 
+    async def test_plan_and_execute_bundle_workflow(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            service = MissionExecutorService(workspace_root=tmpdir)
+            payload = {
+                "workspace_id": "workspace-split",
+                "title": "Split Workflow Mission",
+                "objective": "Test plan and execute bundle separately.",
+            }
+
+            bundle = await service.plan_mission(payload)
+            self.assertIsNotNone(bundle.record.plan)
+            self.assertEqual(len(bundle.record.plan.steps), 3)
+
+            result = await service.execute_bundle(bundle)
+            self.assertEqual(result.status, "completed")
+            self.assertEqual(len(result.step_reports), 3)
+
 
 class MissionExecutorCliTests(unittest.TestCase):
     def test_cli_write_template_and_execute(self):

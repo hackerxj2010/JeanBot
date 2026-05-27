@@ -9,6 +9,15 @@ from typing import Sequence
 
 from .service import MissionExecutorService
 
+# ANSI Color constants
+GREEN = "\033[92m"
+YELLOW = "\033[93m"
+RED = "\033[91m"
+BLUE = "\033[94m"
+CYAN = "\033[96m"
+BOLD = "\033[1m"
+RESET = "\033[0m"
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="JeanBot Python mission runner")
@@ -42,8 +51,21 @@ async def run_shell(args: argparse.Namespace):
     except ImportError:
         pass
 
-    service = MissionExecutorService(workspace_root=args.workspace_root, mode=args.mode)
-    print(f"JeanBot interactive shell ({args.mode} mode)")
+    current_bundle = None
+
+    def on_step_update(step, event, diagnostics=None):
+        if event == "started":
+            print(f"\n{BLUE}●{RESET} {BOLD}Step {step.id} started:{RESET} {step.title}")
+        elif event == "completed":
+            status_color = GREEN if diagnostics and diagnostics.failure_class == "none" else RED
+            status_text = "completed" if diagnostics and diagnostics.failure_class == "none" else "failed"
+            score = diagnostics.overall_score if diagnostics else 0.0
+            print(f"{status_color}✓{RESET} {BOLD}Step {step.id} {status_text}:{RESET} score={score:.2f}")
+
+    service = MissionExecutorService(
+        workspace_root=args.workspace_root, mode=args.mode, on_step_update=on_step_update
+    )
+    print(f"{CYAN}{BOLD}JeanBot interactive shell ({args.mode} mode){RESET}")
     print(f"Workspace: {args.workspace_root} ({args.workspace_id})")
     print("Type 'exit' or 'quit' to end session. Type 'help' for commands.")
 
@@ -53,7 +75,8 @@ async def run_shell(args: argparse.Namespace):
 
     while True:
         try:
-            line = input("\njeanbot> ").strip()
+            prompt = f"\n{GREEN}jeanbot{RESET}> "
+            line = input(prompt).strip()
             if not line:
                 continue
             if line.lower() in ("exit", "quit"):
@@ -62,9 +85,12 @@ async def run_shell(args: argparse.Namespace):
             history.append(line)
 
             if line.lower() == "help":
-                print("Commands:")
+                print(f"{BOLD}Commands:{RESET}")
                 print("  help              Show this help")
                 print("  history           Show command history")
+                print("  status            Show current mission status")
+                print("  artifacts         List mission artifacts")
+                print("  view <path|id>    View artifact content")
                 print("  exit | quit       Exit shell")
                 print("  <objective>       Plan and execute a mission")
                 print("  refine <feedback> Refine the last mission result with feedback")
@@ -73,6 +99,61 @@ async def run_shell(args: argparse.Namespace):
             if line.lower() == "history":
                 for i, cmd in enumerate(history, 1):
                     print(f"  {i:3}  {cmd}")
+                continue
+
+            if line.lower() == "status":
+                if not current_bundle or not current_bundle.record.plan:
+                    print("No active mission.")
+                    continue
+
+                print(f"\n{BOLD}Mission Status:{RESET} {current_bundle.record.objective.title}")
+                for step in current_bundle.record.plan.steps:
+                    status_icon = "○"
+                    color = RESET
+                    if step.status == "completed":
+                        status_icon = "✓"
+                        color = GREEN
+                    elif step.status == "running":
+                        status_icon = "●"
+                        color = BLUE
+                    elif step.status == "ready":
+                        status_icon = "▶"
+                        color = YELLOW
+
+                    print(f"  {color}{status_icon}{RESET} {step.id:10} {step.status:10} {step.title}")
+                continue
+
+            if line.lower() == "artifacts":
+                if not last_result or not last_result.artifacts:
+                    print("No artifacts found.")
+                    continue
+
+                print(f"\n{BOLD}Mission Artifacts:{RESET}")
+                for i, artifact in enumerate(last_result.artifacts, 1):
+                    print(f"  {i:2}. {BOLD}{artifact.title}{RESET} ({artifact.kind})")
+                    print(f"      Path: {artifact.path}")
+                continue
+
+            if line.lower().startswith("view "):
+                target = line[5:].strip()
+                if not target:
+                    print("Usage: view <path|id>")
+                    continue
+
+                path = Path(target)
+                # Try to find by index if target is a number
+                if target.isdigit() and last_result and last_result.artifacts:
+                    idx = int(target) - 1
+                    if 0 <= idx < len(last_result.artifacts):
+                        path = Path(last_result.artifacts[idx].path)
+
+                if not path.exists():
+                    print(f"File not found: {path}")
+                    continue
+
+                print(f"\n{CYAN}{BOLD}--- Viewing: {path.name} ---{RESET}")
+                print(path.read_text(encoding="utf-8"))
+                print(f"{CYAN}{BOLD}--- End of file ---{RESET}")
                 continue
 
             if line.lower().startswith("refine "):
@@ -97,10 +178,24 @@ async def run_shell(args: argparse.Namespace):
                 "mode": args.mode,
             }
 
-            print(f"Executing: {title}")
-            last_result = await service.execute_payload(payload)
+            print(f"\n{BLUE}Planning mission...{RESET}")
+            current_bundle = await service.plan_mission(payload)
 
-            print(f"\nStatus: {last_result.status}")
+            print(f"\n{BOLD}Proposed Plan:{RESET}")
+            for step in current_bundle.record.plan.steps:
+                print(f"  - {BOLD}{step.id}{RESET}: {step.title}")
+
+            confirm = input(f"\nProceed with execution? [Y/n]: ").strip().lower()
+            if confirm and confirm != 'y':
+                print("Execution cancelled.")
+                continue
+
+            print(f"\n{GREEN}Executing: {title}{RESET}")
+            last_result = await service.execute_bundle(current_bundle)
+
+            print(f"\n{BOLD}Mission Result:{RESET}")
+            status_color = GREEN if last_result.status == "completed" else RED
+            print(f"Status: {status_color}{last_result.status}{RESET}")
             print(f"Summary: {last_result.verification_summary}")
             if last_result.artifacts:
                 print(f"Artifacts: {len(last_result.artifacts)}")
