@@ -10,30 +10,30 @@ const OPENAI_BATCH_SIZE = 32;
 const MAX_CONCURRENCY = 3;
 const MAX_RETRIES = 2;
 
-const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
+export const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+export const contentHashFor = (value: string) =>
+  crypto.hash("sha256", normalizeText(value));
 
-const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+export const seededUnitValue = (seed: string, index: number) => {
+  const digest = crypto.hash("sha256", `${seed}:${index}`, "buffer");
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
 
-const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
+export const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
   const values = Array.from({
     length: dimensions
   }, (_, index) => {
     const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
+    return Math.round(centered * 1e8) / 1e8;
   });
   return normalizeVector(values);
 };
 
-const normalizeVector = (values: number[]) => {
+export const normalizeVector = (values: number[]) => {
   if (values.length === 0) {
     return values;
   }
@@ -43,7 +43,8 @@ const normalizeVector = (values: number[]) => {
     return values.map(() => 0);
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const inverseMagnitude = 1 / magnitude;
+  return values.map((value) => Math.round(value * inverseMagnitude * 1e8) / 1e8);
 };
 
 const toEmbeddingVectorRecord = (
@@ -52,7 +53,7 @@ const toEmbeddingVectorRecord = (
   provider: EmbeddingProvider,
   model: string
 ): EmbeddingVectorRecord => ({
-  values: normalizeVector(values),
+  values: provider === "synthetic" ? values : normalizeVector(values),
   dimensions: values.length,
   provider,
   model,
@@ -127,7 +128,7 @@ const callOpenAiEmbeddings = async (
   const data = payload.data ?? [];
   return data
     .sort((left, right) => (left.index ?? 0) - (right.index ?? 0))
-    .map((record) => normalizeVector(record.embedding ?? []));
+    .map((record) => record.embedding ?? []);
 };
 
 const embedBatchLive = async (

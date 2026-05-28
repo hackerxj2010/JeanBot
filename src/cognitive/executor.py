@@ -467,6 +467,7 @@ class MissionExecutor:
         sub_agent_service: SubAgentService,
         file_service: FileService,
         policy_service: PolicyService,
+        on_step_update: Any | None = None,
     ):
         self.runtime = runtime
         self.memory_service = memory_service
@@ -474,6 +475,7 @@ class MissionExecutor:
         self.sub_agent_service = sub_agent_service
         self.file_service = file_service
         self.policy_service = policy_service
+        self.on_step_update = on_step_update
         self.intelligence = MissionExecutionIntelligence()
         self.replanner = AdaptiveReplanner()
 
@@ -869,6 +871,9 @@ class MissionExecutor:
     ) -> StepOutcome:
         step_started_at = utc_now_iso()
         step.status = "running"
+
+        if self.on_step_update:
+            self.on_step_update(step.id, "started")
         
         await self.audit_service.record(
             "mission.step.started",
@@ -915,6 +920,9 @@ class MissionExecutor:
         )
         
         step.status = "completed"
+
+        if self.on_step_update:
+            self.on_step_update(step.id, "completed")
         
         report = StepExecutionRecord(
             step_id=sub_agent_result.step_report.step_id,
