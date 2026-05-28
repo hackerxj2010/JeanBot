@@ -49,12 +49,28 @@ export class LocalJsonStore<T> {
 
   private toPath(key: string) {
     const relative = key
-      .split("/")
-      .filter(Boolean)
+      .split(/[\\/]/)
+      .filter((segment) => {
+        const s = segment.trim();
+        return s && s !== "." && s !== "..";
+      })
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const absoluteBase = path.resolve(this.baseDirectory);
+    const absoluteResolved = path.resolve(absoluteBase, `${relative}.json`);
+
+    // Ensure the resolved path stays within the base directory.
+    // Use path.sep to prevent prefix bypass (e.g. /data vs /data-secrets)
+    const baseWithTrailingSep = absoluteBase.endsWith(path.sep)
+      ? absoluteBase
+      : `${absoluteBase}${path.sep}`;
+
+    if (!absoluteResolved.startsWith(baseWithTrailingSep) && absoluteResolved !== absoluteBase) {
+      throw new Error(`Path traversal detected: "${key}" resolves outside the base directory.`);
+    }
+
+    return absoluteResolved;
   }
 
   private readPath(filePath: string) {
