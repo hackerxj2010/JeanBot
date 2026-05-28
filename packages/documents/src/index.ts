@@ -48,13 +48,22 @@ export class LocalJsonStore<T> {
   }
 
   private toPath(key: string) {
-    const relative = key
+    const segments = key
       .split("/")
-      .filter(Boolean)
+      .filter((s) => s && s !== "." && s !== "..");
+
+    const relative = segments
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const absoluteBase = path.resolve(this.baseDirectory);
+    const absoluteResolved = path.resolve(absoluteBase, `${relative}.json`);
+
+    if (!absoluteResolved.startsWith(absoluteBase)) {
+      throw new Error(`Invalid storage key: ${key}`);
+    }
+
+    return absoluteResolved;
   }
 
   private readPath(filePath: string) {

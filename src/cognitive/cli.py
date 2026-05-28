@@ -42,7 +42,16 @@ async def run_shell(args: argparse.Namespace):
     except ImportError:
         pass
 
-    service = MissionExecutorService(workspace_root=args.workspace_root, mode=args.mode)
+    def on_step_update(step_id: str, status: str):
+        color = "\033[92m" if status == "completed" else "\033[94m"
+        reset = "\033[0m"
+        print(f"  [{color}{status.upper()}{reset}] {step_id}")
+
+    service = MissionExecutorService(
+        workspace_root=args.workspace_root,
+        mode=args.mode,
+        on_step_update=on_step_update,
+    )
     print(f"JeanBot interactive shell ({args.mode} mode)")
     print(f"Workspace: {args.workspace_root} ({args.workspace_id})")
     print("Type 'exit' or 'quit' to end session. Type 'help' for commands.")
@@ -65,6 +74,9 @@ async def run_shell(args: argparse.Namespace):
                 print("Commands:")
                 print("  help              Show this help")
                 print("  history           Show command history")
+                print("  status            Show status of the last mission")
+                print("  plan              Show plan of the last mission")
+                print("  artifacts         List artifacts from the last mission")
                 print("  exit | quit       Exit shell")
                 print("  <objective>       Plan and execute a mission")
                 print("  refine <feedback> Refine the last mission result with feedback")
@@ -73,6 +85,34 @@ async def run_shell(args: argparse.Namespace):
             if line.lower() == "history":
                 for i, cmd in enumerate(history, 1):
                     print(f"  {i:3}  {cmd}")
+                continue
+
+            if line.lower() == "status":
+                if not last_result:
+                    print("No mission has been run yet.")
+                else:
+                    print(f"Last Mission Status: {last_result.status}")
+                    print(f"Summary: {last_result.verification_summary}")
+                    print(f"Steps: {len(last_result.step_reports)}")
+                continue
+
+            if line.lower() == "plan":
+                if not last_result:
+                    print("No mission has been run yet.")
+                else:
+                    print(f"Last Mission: {last_result.mission_id}")
+                    for report in last_result.step_reports:
+                        status_char = "✓" if report.diagnostics and report.diagnostics.failure_class == "none" else "✗"
+                        print(f"  {status_char} {report.step_id}: {report.summary[:60]}...")
+                continue
+
+            if line.lower() == "artifacts":
+                if not last_result:
+                    print("No mission has been run yet.")
+                else:
+                    print(f"Artifacts ({len(last_result.artifacts)}):")
+                    for artifact in last_result.artifacts:
+                        print(f"  - {artifact.title}: {artifact.path}")
                 continue
 
             if line.lower().startswith("refine "):
@@ -104,13 +144,12 @@ async def run_shell(args: argparse.Namespace):
             print(f"Summary: {last_result.verification_summary}")
             if last_result.artifacts:
                 print(f"Artifacts: {len(last_result.artifacts)}")
-                for artifact in last_result.artifacts:
-                    print(f"  - {artifact.title}: {artifact.path}")
 
         except KeyboardInterrupt:
             print("\nInterrupt received, type 'exit' to quit.")
         except Exception as e:
-            print(f"\nError: {e}")
+            print(f"\nError during mission execution: {e}")
+            print("The shell remains active. You can try a different command or objective.")
 
 
 async def run_command(args: argparse.Namespace) -> dict:
