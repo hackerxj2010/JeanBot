@@ -12,25 +12,36 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+/**
+ * Fast rounding to 8 decimal places using Math.round.
+ * Significantly faster than toFixed(8).
+ */
+const round8 = (value: number) => Math.round(value * 1e8) / 1e8;
 
-const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
-  return int / 0xffffffff;
-};
+const contentHashFor = (value: string) =>
+  crypto.hash("sha256", normalizeText(value), "hex");
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
-  return normalizeVector(values);
+  const seed = Number.parseInt(hash.slice(0, 8), 16);
+
+  // Mulberry32 PRNG
+  let t = seed;
+  const next = () => {
+    t = (t + 0x6d2b79f5) | 0;
+    let z = t;
+    z = Math.imul(z ^ (z >>> 15), z | 1);
+    z = (z + Math.imul(z ^ (z >>> 7), z | 61)) | 0;
+    return ((z ^ (z >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index += 1) {
+    const centered = next() * 2 - 1;
+    values[index] = round8(centered);
+  }
+  return values;
 };
 
 const normalizeVector = (values: number[]) => {
@@ -38,12 +49,23 @@ const normalizeVector = (values: number[]) => {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+  let sum = 0;
+  for (let index = 0; index < values.length; index += 1) {
+    const val = values[index] ?? 0;
+    sum += val * val;
+  }
+
+  const magnitude = Math.sqrt(sum);
   if (magnitude === 0) {
     return values.map(() => 0);
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const invMagnitude = 1 / magnitude;
+  const result = new Array(values.length);
+  for (let index = 0; index < values.length; index += 1) {
+    result[index] = round8((values[index] ?? 0) * invMagnitude);
+  }
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
@@ -127,7 +149,7 @@ const callOpenAiEmbeddings = async (
   const data = payload.data ?? [];
   return data
     .sort((left, right) => (left.index ?? 0) - (right.index ?? 0))
-    .map((record) => normalizeVector(record.embedding ?? []));
+    .map((record) => record.embedding ?? []);
 };
 
 const embedBatchLive = async (
