@@ -15,21 +15,33 @@ const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 const contentHashFor = (value: string) =>
   crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
 
-const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
-  return int / 0xffffffff;
+/**
+ * Fast, deterministic PRNG based on Mulberry32.
+ * @param seed - 32-bit integer seed
+ */
+const mulberry32 = (seed: number) => {
+  return () => {
+    /* biome-ignore lint/style/noParameterAssign: optimization */
+    seed |= 0;
+    /* biome-ignore lint/style/noParameterAssign: optimization */
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  const hash = crypto.createHash("sha256").update(normalized).digest();
+  const view = new DataView(hash.buffer, hash.byteOffset, hash.byteLength);
+  const seed = view.getUint32(0);
+  const prng = mulberry32(seed);
+
+  const values = new Array(dimensions);
+  for (let i = 0; i < dimensions; i++) {
+    values[i] = prng() * 2 - 1;
+  }
   return normalizeVector(values);
 };
 
@@ -43,7 +55,12 @@ const normalizeVector = (values: number[]) => {
     return values.map(() => 0);
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const invMagnitude = 1 / magnitude;
+  return values.map((value) => {
+    const v = value * invMagnitude;
+    // Fast rounding to 8 decimal places
+    return Math.sign(v) * Math.round(Math.abs(v) * 1e8) / 1e8;
+  });
 };
 
 const toEmbeddingVectorRecord = (
