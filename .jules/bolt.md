@@ -1,0 +1,3 @@
+## 2025-05-14 - [Optimize synthetic embedding generation]
+**Learning:** Performing per-dimension SHA-256 hashing (1536 hashes per vector) is a massive bottleneck. A single SHA-256 hash used as a seed for a Mulberry32 PRNG provides deterministic results with ~50x higher throughput. Additionally, `toFixed(8)` is significant overhead in hot loops due to string conversion; mathematical rounding is much more efficient.
+**Action:** Replace per-iteration cryptographic hashes with seeded PRNGs for synthetic data generation. Use mathematical rounding instead of `toFixed` in performance-critical vector operations.
