@@ -15,35 +15,62 @@ const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 const contentHashFor = (value: string) =>
   crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
 
-const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
-  return int / 0xffffffff;
-};
+/**
+ * Mulberry32 PRNG - Fast and deterministic for synthetic embeddings
+ */
+function mulberry32(seed: number) {
+  let state = seed;
+  return () => {
+    state += 0x6d2b79f5;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
-const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
+export const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  // Use a single hash as the seed for the PRNG instead of hashing for every dimension
+  const hash = crypto.createHash("sha256").update(normalized).digest();
+  const seed = hash.readUInt32BE(0);
+  const rand = mulberry32(seed);
+
+  // Use Float64Array for efficient intermediate storage
+  const values = new Float64Array(dimensions);
+  for (let i = 0; i < dimensions; i++) {
+    const centered = rand() * 2 - 1;
+    values[i] = centered;
+  }
   return normalizeVector(values);
 };
 
-const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
-    return values;
+export const normalizeVector = (values: ArrayLike<number>) => {
+  const len = values.length;
+  if (len === 0) {
+    return Array.from(values);
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+  // Optimized normalization loop (avoiding .reduce and .map)
+  let sumSq = 0;
+  for (let i = 0; i < len; i++) {
+    const val = values[i] ?? 0;
+    sumSq += val * val;
+  }
+
+  const magnitude = Math.sqrt(sumSq);
+  const result = new Array(len);
   if (magnitude === 0) {
-    return values.map(() => 0);
+    for (let i = 0; i < len; i++) result[i] = 0;
+    return result;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  for (let i = 0; i < len; i++) {
+    // Fast rounding to 8 decimal places using Math.round instead of .toFixed()
+    result[i] = Math.round(((values[i] ?? 0) / magnitude) * 1e8) / 1e8;
+  }
+
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
@@ -224,21 +251,21 @@ export const cosineSimilarity = (left: number[] | undefined, right: number[] | u
   }
 
   let dot = 0;
-  let leftMagnitude = 0;
-  let rightMagnitude = 0;
+  let leftMagnitudeSq = 0;
+  let rightMagnitudeSq = 0;
   for (let index = 0; index < left.length; index += 1) {
     const leftValue = left[index] ?? 0;
     const rightValue = right[index] ?? 0;
     dot += leftValue * rightValue;
-    leftMagnitude += leftValue * leftValue;
-    rightMagnitude += rightValue * rightValue;
+    leftMagnitudeSq += leftValue * leftValue;
+    rightMagnitudeSq += rightValue * rightValue;
   }
 
-  if (leftMagnitude === 0 || rightMagnitude === 0) {
+  if (leftMagnitudeSq === 0 || rightMagnitudeSq === 0) {
     return 0;
   }
 
-  return dot / (Math.sqrt(leftMagnitude) * Math.sqrt(rightMagnitude));
+  return dot / (Math.sqrt(leftMagnitudeSq) * Math.sqrt(rightMagnitudeSq));
 };
 
 export const normalizeEmbeddingText = normalizeText;
