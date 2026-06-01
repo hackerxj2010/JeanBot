@@ -43,18 +43,37 @@ const blockingSleep = (durationMs: number) => {
 };
 
 export class LocalJsonStore<T> {
-  constructor(private readonly baseDirectory: string) {
-    mkdirSync(baseDirectory, { recursive: true });
+  private readonly resolvedBaseDirectory: string;
+
+  constructor(baseDirectory: string) {
+    this.resolvedBaseDirectory = path.resolve(baseDirectory);
+    mkdirSync(this.resolvedBaseDirectory, { recursive: true });
   }
 
   private toPath(key: string) {
-    const relative = key
-      .split("/")
-      .filter(Boolean)
+    if (path.isAbsolute(key)) {
+      throw new Error(`Absolute paths are not allowed in LocalJsonStore: ${key}`);
+    }
+
+    const segments = key.split(/[\\/]/).filter(Boolean);
+    if (segments.some((s) => s === "." || s === "..")) {
+      throw new Error(`Path traversal attempt detected: ${key}`);
+    }
+
+    const relative = segments
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const resolvedPath = path.resolve(this.resolvedBaseDirectory, `${relative}.json`);
+    const baseWithTrailingSep = this.resolvedBaseDirectory.endsWith(path.sep)
+      ? this.resolvedBaseDirectory
+      : `${this.resolvedBaseDirectory}${path.sep}`;
+
+    if (!resolvedPath.startsWith(baseWithTrailingSep)) {
+      throw new Error(`Path traversal attempt detected: ${key}`);
+    }
+
+    return resolvedPath;
   }
 
   private readPath(filePath: string) {
@@ -104,7 +123,7 @@ export class LocalJsonStore<T> {
   }
 
   list() {
-    return walkJsonFiles(this.baseDirectory).flatMap((filePath) => {
+    return walkJsonFiles(this.resolvedBaseDirectory).flatMap((filePath) => {
       const record = this.readPath(filePath);
       return record === undefined ? [] : [record];
     });
@@ -118,8 +137,8 @@ export class LocalJsonStore<T> {
   }
 
   clear() {
-    rmSync(this.baseDirectory, { recursive: true, force: true });
-    mkdirSync(this.baseDirectory, { recursive: true });
+    rmSync(this.resolvedBaseDirectory, { recursive: true, force: true });
+    mkdirSync(this.resolvedBaseDirectory, { recursive: true });
   }
 }
 
