@@ -5,7 +5,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 
 def sleep_ms(ms: int) -> Awaitable[None]:
@@ -467,6 +467,7 @@ class MissionExecutor:
         sub_agent_service: SubAgentService,
         file_service: FileService,
         policy_service: PolicyService,
+        on_step_update: Callable[[str, str, str], Awaitable[None]] | None = None,
     ):
         self.runtime = runtime
         self.memory_service = memory_service
@@ -474,6 +475,7 @@ class MissionExecutor:
         self.sub_agent_service = sub_agent_service
         self.file_service = file_service
         self.policy_service = policy_service
+        self.on_step_update = on_step_update
         self.intelligence = MissionExecutionIntelligence()
         self.replanner = AdaptiveReplanner()
 
@@ -867,6 +869,9 @@ class MissionExecutor:
         template: SubAgentTemplate,
         context: ExecutionContext,
     ) -> StepOutcome:
+        if self.on_step_update:
+            await self.on_step_update(record.objective.id, step.id, "started")
+
         step_started_at = utc_now_iso()
         step.status = "running"
         
@@ -906,13 +911,18 @@ class MissionExecutor:
             context,
         )
         
-        sub_agent_result, diagnostics, attempts = await self._execute_step_with_retries(
-            record,
-            step,
-            template,
-            context,
-            policy_decision,
-        )
+        try:
+            sub_agent_result, diagnostics, attempts = await self._execute_step_with_retries(
+                record,
+                step,
+                template,
+                context,
+                policy_decision,
+            )
+        except Exception:
+            if self.on_step_update:
+                await self.on_step_update(record.objective.id, step.id, "failed")
+            raise
         
         step.status = "completed"
         
@@ -960,7 +970,10 @@ class MissionExecutor:
                 "attempts": attempts,
             },
         )
-        
+
+        if self.on_step_update:
+            await self.on_step_update(record.objective.id, step.id, "completed")
+
         return StepOutcome(
             step=step,
             report=report,
@@ -1153,6 +1166,13 @@ class MissionExecutor:
             record.decision_log.extend(existing_state.get("decision_log", []))
             record.replan_history.extend(existing_state.get("replan_history", []))
 
+            # Restore step statuses if available
+            step_statuses = existing_state.get("step_statuses", {})
+            if record.plan and step_statuses:
+                for step in record.plan.steps:
+                    if step.id in step_statuses:
+                        step.status = step_statuses[step.id]
+
         started_at = utc_now_iso()
         outputs: dict[str, Any] = {}
         memory_updates: list[str] = []
@@ -1239,11 +1259,15 @@ class MissionExecutor:
             await self._update_workspace_context(record, context)
 
             # Persist state after each batch for recovery
-            await self.file_service.save_mission_state(record.objective.id, {
-                "decision_log": record.decision_log,
-                "replan_history": record.replan_history,
-                "plan_version": record.plan_version,
-            })
+            await self.file_service.save_mission_state(
+                record.objective.id,
+                {
+                    "decision_log": record.decision_log,
+                    "replan_history": record.replan_history,
+                    "plan_version": record.plan_version,
+                    "step_statuses": {s.id: s.status for s in active_plan.steps},
+                },
+            )
 
             await self.audit_service.record(
                 "mission.batch.completed",
