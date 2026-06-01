@@ -1,0 +1,3 @@
+## 2025-06-01 - Consolidating Redis round-trips in Sliding Window Rate Limiter
+**Learning:** In high-throughput components like the API Gateway rate limiter, every Redis round-trip adds significant latency. Moving a standalone `zrange` call into an existing Redis pipeline (containing `zremrangebyscore`, `zadd`, `zcard`, and `pexpire`) allows retrieving the oldest window element without an additional network request.
+**Action:** Always check if subsequent READ operations (like `zrange`, `get`, `smembers`) can be moved into a previous WRITE pipeline to reduce the total number of round-trips to exactly 1 for the happy path.

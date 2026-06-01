@@ -136,13 +136,15 @@ export class SlidingWindowRateLimiter {
       pipeline.zremrangebyscore(key, 0, cutoff);
       pipeline.zadd(key, now, member);
       pipeline.zcard(key);
+      pipeline.zrange(key, 0, 0, "WITHSCORES");
       pipeline.pexpire(key, limit.windowMs);
       const results = await pipeline.exec();
+
       const count = Number(results?.[2]?.[1] ?? 0);
+      const oldestRaw = (results?.[3]?.[1] as string[]) ?? [];
+      const oldest = oldestRaw.length >= 2 ? Number(oldestRaw[1]) : now;
 
       if (count <= limit.limit) {
-        const oldestRaw = await this.redis.zrange(key, 0, 0, "WITHSCORES");
-        const oldest = oldestRaw.length >= 2 ? Number(oldestRaw[1]) : now;
         return {
           allowed: true,
           identifier,
@@ -153,9 +155,10 @@ export class SlidingWindowRateLimiter {
         };
       }
 
+      // If we exceeded the limit, we must remove the member we just added
+      // and we use the oldest member from the pipeline to calculate the reset/retry values.
+      // This saves a separate zrange call.
       await this.redis.zrem(key, member);
-      const oldestRaw = await this.redis.zrange(key, 0, 0, "WITHSCORES");
-      const oldest = oldestRaw.length >= 2 ? Number(oldestRaw[1]) : now;
       const stableCount = Math.max(0, count - 1);
       return {
         allowed: false,
