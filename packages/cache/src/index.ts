@@ -132,17 +132,20 @@ export class SlidingWindowRateLimiter {
       const member = `${now}:${crypto.randomUUID()}`;
       const cutoff = now - limit.windowMs;
 
+      // Optimization: Batch all operations including the oldest record lookup into a single pipeline.
+      // This reduces network round-trips from 2 to 1 for successful requests.
       const pipeline = this.redis.pipeline();
       pipeline.zremrangebyscore(key, 0, cutoff);
       pipeline.zadd(key, now, member);
       pipeline.zcard(key);
+      pipeline.zrange(key, 0, 0, "WITHSCORES");
       pipeline.pexpire(key, limit.windowMs);
       const results = await pipeline.exec();
       const count = Number(results?.[2]?.[1] ?? 0);
+      const oldestRaw = (results?.[3]?.[1] as string[]) ?? [];
+      const oldest = oldestRaw.length >= 2 ? Number(oldestRaw[1]) : now;
 
       if (count <= limit.limit) {
-        const oldestRaw = await this.redis.zrange(key, 0, 0, "WITHSCORES");
-        const oldest = oldestRaw.length >= 2 ? Number(oldestRaw[1]) : now;
         return {
           allowed: true,
           identifier,
@@ -154,8 +157,6 @@ export class SlidingWindowRateLimiter {
       }
 
       await this.redis.zrem(key, member);
-      const oldestRaw = await this.redis.zrange(key, 0, 0, "WITHSCORES");
-      const oldest = oldestRaw.length >= 2 ? Number(oldestRaw[1]) : now;
       const stableCount = Math.max(0, count - 1);
       return {
         allowed: false,
