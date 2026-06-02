@@ -56,6 +56,7 @@ class MissionExecutorService:
     capability_risk: dict[str, str] = field(default_factory=dict)
     failure_policy: dict[str, int] = field(default_factory=dict)
     mode: str = "local"
+    on_step_update: Any | None = None
 
     def build_bundle(self, mission_payload: dict[str, Any]) -> MissionExecutionBundle:
         workspace_id = mission_payload.get("workspace_id") or mission_payload.get("workspaceId")
@@ -125,11 +126,19 @@ class MissionExecutorService:
             policy_service=policy_service,
         )
 
-    async def execute_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
-        bundle = self.build_bundle(mission_payload)
-        result = await bundle.executor.execute(bundle.record, bundle.context)
+    def plan_mission(self, mission_payload: dict[str, Any]) -> MissionExecutionBundle:
+        return self.build_bundle(mission_payload)
+
+    async def execute_bundle(self, bundle: MissionExecutionBundle) -> MissionRunResult:
+        result = await bundle.executor.execute(
+            bundle.record, bundle.context, on_step_update=self.on_step_update
+        )
         self._persist_run_summary(bundle, result)
         return result
+
+    async def execute_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
+        bundle = self.build_bundle(mission_payload)
+        return await self.execute_bundle(bundle)
 
     async def finalize_distributed_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
         bundle = self.build_bundle(mission_payload)
@@ -137,6 +146,32 @@ class MissionExecutorService:
         result = await bundle.executor.finalize_distributed_execution(bundle.record, bundle.context)
         self._persist_run_summary(bundle, result)
         return result
+
+    def list_missions(self) -> list[str]:
+        missions_dir = Path(self.workspace_root) / ".jeanbot" / "missions"
+        if not missions_dir.exists():
+            return []
+        return sorted([d.name for d in missions_dir.iterdir() if d.is_dir()], reverse=True)
+
+    def get_last_mission_id(self) -> str | None:
+        missions = self.list_missions()
+        return missions[0] if missions else None
+
+    def get_mission_run_summary(self, mission_id: str) -> dict[str, Any] | None:
+        path = self._mission_dir(mission_id) / "mission-run.json"
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any] | None:
+        path = self._mission_dir(mission_id) / "mission-payload.json"
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    async def get_mission_state(self, mission_id: str) -> dict[str, Any] | None:
+        file_service = LocalFileService(output_root=self.workspace_root)
+        return await file_service.load_mission_state(mission_id)
 
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
