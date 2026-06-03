@@ -5,7 +5,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 
 def sleep_ms(ms: int) -> Awaitable[None]:
@@ -467,6 +467,7 @@ class MissionExecutor:
         sub_agent_service: SubAgentService,
         file_service: FileService,
         policy_service: PolicyService,
+        on_step_update: Callable[[str, str, str], None] | None = None,
     ):
         self.runtime = runtime
         self.memory_service = memory_service
@@ -474,6 +475,7 @@ class MissionExecutor:
         self.sub_agent_service = sub_agent_service
         self.file_service = file_service
         self.policy_service = policy_service
+        self.on_step_update = on_step_update
         self.intelligence = MissionExecutionIntelligence()
         self.replanner = AdaptiveReplanner()
 
@@ -847,8 +849,13 @@ class MissionExecutor:
                 await sleep_ms(min(150 * attempt, 500))
         
         if isinstance(last_error, StepExecutionFailure):
+            if self.on_step_update:
+                self.on_step_update(record.objective.id, step.id, "failed")
             raise last_error
-        
+
+        if self.on_step_update:
+            self.on_step_update(record.objective.id, step.id, "failed")
+
         raise StepExecutionFailure(
             step,
             limit,
@@ -869,7 +876,10 @@ class MissionExecutor:
     ) -> StepOutcome:
         step_started_at = utc_now_iso()
         step.status = "running"
-        
+
+        if self.on_step_update:
+            self.on_step_update(record.objective.id, step.id, "started")
+
         await self.audit_service.record(
             "mission.step.started",
             step.id,
@@ -915,7 +925,10 @@ class MissionExecutor:
         )
         
         step.status = "completed"
-        
+
+        if self.on_step_update:
+            self.on_step_update(record.objective.id, step.id, "completed")
+
         report = StepExecutionRecord(
             step_id=sub_agent_result.step_report.step_id,
             started_at=step_started_at,
