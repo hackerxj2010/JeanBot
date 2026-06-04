@@ -1,0 +1,3 @@
+## 2026-06-04 - [Node 22 crypto.hash behavior]
+**Learning:** In Node v22.22.1, `crypto.hash` returns a hex string by default when the encoding argument is omitted, contrary to some documentation suggesting it returns a `Uint8Array`. However, passing `'buffer'` as the third argument successfully returns a Node.js `Buffer` instance, which is necessary for using `Buffer`-specific methods like `readUInt32BE`.
+**Action:** Always specify `'buffer'` encoding in `crypto.hash` when a Buffer is required for subsequent operations, or use `Buffer.from(crypto.hash(...))` for maximum portability across Node 22 minor versions.

@@ -12,24 +12,28 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+const contentHashFor = (value: string) => crypto.hash("sha256", normalizeText(value), "hex");
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  // Use one-shot crypto.hash for better performance in Node 22+
+  const digest = crypto.hash("sha256", `${seed}:${index}`, "buffer");
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  // Optimization: use one-shot hash and avoid redundant normalization
+  const hash = crypto.hash("sha256", normalized, "hex");
+  const values = Array.from(
+    {
+      length: dimensions
+    },
+    (_, index) => {
+      const centered = seededUnitValue(hash, index) * 2 - 1;
+      return Number(centered.toFixed(8));
+    }
+  );
   return normalizeVector(values);
 };
 
