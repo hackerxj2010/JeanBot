@@ -1,0 +1,4 @@
+## 2025-05-15 - [LocalJsonStore Path Traversal Protection]
+**Vulnerability:** The `LocalJsonStore` was susceptible to path traversal attacks because it used `path.join` with unsanitized keys, allowing attackers to access files outside the intended base directory using `..` segments or absolute paths.
+**Learning:** `path.join` in Node.js does not automatically prevent directory traversal if the segments contain `..`. Even filtering `..` in a simple way can be bypassed by platform-specific separators (e.g., `\` on Windows).
+**Prevention:** Always sanitize user-provided keys by splitting on both `/` and `\`, filtering out `..` and `.` segments, and performing a final verification that the resolved absolute path starts with the intended base directory (including a trailing separator to prevent prefix bypass).
