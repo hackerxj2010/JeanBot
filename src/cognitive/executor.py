@@ -5,7 +5,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Protocol
+from typing import Any, Awaitable, Protocol, Union
 
 
 def sleep_ms(ms: int) -> Awaitable[None]:
@@ -866,6 +866,24 @@ class MissionExecutor:
         step: MissionStep,
         template: SubAgentTemplate,
         context: ExecutionContext,
+        on_step_update: Any | None = None,
+    ) -> StepOutcome:
+        if on_step_update:
+            on_step_update(step.id, "started")
+        try:
+            return await self._execute_step_internal(record, step, template, context, on_step_update)
+        except Exception:
+            if on_step_update:
+                on_step_update(step.id, "failed")
+            raise
+
+    async def _execute_step_internal(
+        self,
+        record: MissionRecord,
+        step: MissionStep,
+        template: SubAgentTemplate,
+        context: ExecutionContext,
+        on_step_update: Any | None = None,
     ) -> StepOutcome:
         step_started_at = utc_now_iso()
         step.status = "running"
@@ -961,6 +979,9 @@ class MissionExecutor:
             },
         )
         
+        if on_step_update:
+            on_step_update(step.id, "completed")
+
         return StepOutcome(
             step=step,
             report=report,
@@ -1059,6 +1080,7 @@ class MissionExecutor:
         record: MissionRecord,
         step_id: str,
         context: ExecutionContext,
+        on_step_update: Any | None = None,
     ) -> StepOutcome:
         step = self.find_step(record, step_id)
         if not step:
@@ -1068,7 +1090,12 @@ class MissionExecutor:
         if not template:
             raise ValueError(f'Missing sub-agent template for capability "{step.capability}".')
         
-        return await self._execute_step(record, step, template, context)
+        try:
+            return await self._execute_step(record, step, template, context, on_step_update=on_step_update)
+        except Exception:
+            if on_step_update:
+                on_step_update(step.id, "failed")
+            raise
 
     async def recover_failed_step(
         self,
@@ -1144,7 +1171,12 @@ class MissionExecutor:
             finished_at=utc_now_iso(),
         )
 
-    async def execute(self, record: MissionRecord, context: ExecutionContext) -> MissionRunResult:
+    async def execute(
+        self,
+        record: MissionRecord,
+        context: ExecutionContext,
+        on_step_update: Any | None = None,
+    ) -> MissionRunResult:
         # Attempt to recover existing state if available
         existing_state = await self.file_service.load_mission_state(record.objective.id)
         if existing_state:
@@ -1185,10 +1217,10 @@ class MissionExecutor:
                     "step_ids": [s.id for s in batch],
                 },
             )
-            
+
             batch_results = await asyncio.gather(
                 *[
-                    self._execute_step(record, step, template_by_capability[step.capability], context)
+                    self._execute_step(record, step, template_by_capability[step.capability], context, on_step_update=on_step_update)
                     for step in batch
                 ],
                 return_exceptions=True,
