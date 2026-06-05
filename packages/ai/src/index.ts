@@ -13,24 +13,33 @@ const MAX_RETRIES = 2;
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
 const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
-
-const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
-  return int / 0xffffffff;
-};
+  crypto.hash("sha256", normalizeText(value), "hex");
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
-  return normalizeVector(values);
+  // Using one-shot crypto.hash for better performance
+  const hash = crypto.hash("sha256", normalized, "hex");
+  const values = new Array(dimensions);
+
+  for (let index = 0; index < dimensions; index++) {
+    // Deterministically generate a centered value for each dimension.
+    // Explicit 'buffer' encoding ensures we get a Buffer for readUInt32BE.
+    const digest = Buffer.from(crypto.hash("sha256", `${hash}:${index}`, "buffer"));
+    const int = digest.readUInt32BE(0);
+    const centered = (int / 0xffffffff) * 2 - 1;
+    values[index] = Number(centered.toFixed(8));
+  }
+
+  // Optimized vector normalization inlined to avoid extra allocations
+  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+  if (magnitude === 0) {
+    return values.map(() => 0);
+  }
+
+  for (let i = 0; i < values.length; i++) {
+    values[i] = Number((values[i] / magnitude).toFixed(8));
+  }
+  return values;
 };
 
 const normalizeVector = (values: number[]) => {
