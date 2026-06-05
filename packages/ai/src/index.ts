@@ -12,24 +12,38 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
+const ROUND_PRECISION = 8;
+const ROUND_MULTIPLIER = 10 ** ROUND_PRECISION;
+
+/**
+ * Fast rounding to N decimal places without string conversion.
+ * Matches toFixed(n) behavior (ties away from zero).
+ */
+const fastRound = (value: number) => {
+  return Math.sign(value) * Math.round(Math.abs(value) * ROUND_MULTIPLIER) / ROUND_MULTIPLIER;
+};
+
 const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+  crypto.hash("sha256", normalizeText(value), "hex");
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  const digest = crypto.hash("sha256", `${seed}:${index}`, "buffer");
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  // Optimization: contentHashFor also calls normalizeText, but we already have it.
+  // Using crypto.hash directly with normalized text.
+  const hash = crypto.hash("sha256", normalized, "hex");
+
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index += 1) {
+    // Optimization: avoid redundant rounding here, normalizeVector will round the final result.
+    values[index] = seededUnitValue(hash, index) * 2 - 1;
+  }
+
   return normalizeVector(values);
 };
 
@@ -43,7 +57,8 @@ const normalizeVector = (values: number[]) => {
     return values.map(() => 0);
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  // Optimization: use fastRound instead of Number(toFixed(8)) to avoid string allocations.
+  return values.map((value) => fastRound(value / magnitude));
 };
 
 const toEmbeddingVectorRecord = (
@@ -52,6 +67,7 @@ const toEmbeddingVectorRecord = (
   provider: EmbeddingProvider,
   model: string
 ): EmbeddingVectorRecord => ({
+  // Ensure vectors are always normalized and rounded to expected precision
   values: normalizeVector(values),
   dimensions: values.length,
   provider,
