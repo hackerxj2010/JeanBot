@@ -1,0 +1,4 @@
+## 2026-06-06 - Path Traversal and Prefix Bypass in LocalJsonStore
+**Vulnerability:** The `LocalJsonStore` was vulnerable to path traversal through absolute paths and `..` segments. Additionally, a simple `startsWith` check on a base directory without a trailing separator allowed bypassing the boundary if a sibling directory had the same prefix (e.g., `/data/store` vs `/data/store-secrets`).
+**Learning:** Path normalization alone is not enough. Robust boundary checks must account for both traversal segments and prefix collisions. Using `path.resolve` followed by a `startsWith` check against a base path that *must* end with a trailing separator is the reliable pattern.
+**Prevention:** Always append a trailing separator to the base directory path before performing a `startsWith` check on a resolved absolute path.
