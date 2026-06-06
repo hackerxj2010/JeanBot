@@ -361,7 +361,10 @@ class MissionExecutorService:
         }
 
     def _mission_dir(self, mission_id: str) -> Path:
-        return ensure_directory(Path(self.workspace_root) / ".jeanbot" / "missions" / mission_id)
+        mission_dir = Path(self.workspace_root) / ".jeanbot" / "missions" / mission_id
+        if not mission_dir.exists():
+            mission_dir.mkdir(parents=True, exist_ok=True)
+        return mission_dir
 
     def _mission_id(self) -> str:
         return f"py-mission-{uuid.uuid4().hex[:12]}"
