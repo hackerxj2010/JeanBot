@@ -5,7 +5,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Protocol
+from typing import Any, Awaitable, Protocol, Callable
 
 
 def sleep_ms(ms: int) -> Awaitable[None]:
@@ -866,9 +866,12 @@ class MissionExecutor:
         step: MissionStep,
         template: SubAgentTemplate,
         context: ExecutionContext,
+        on_step_update: Callable[[MissionStep], None] | None = None,
     ) -> StepOutcome:
         step_started_at = utc_now_iso()
         step.status = "running"
+        if on_step_update:
+            on_step_update(step)
         
         await self.audit_service.record(
             "mission.step.started",
@@ -915,7 +918,9 @@ class MissionExecutor:
         )
         
         step.status = "completed"
-        
+        if on_step_update:
+            on_step_update(step)
+
         report = StepExecutionRecord(
             step_id=sub_agent_result.step_report.step_id,
             started_at=step_started_at,
@@ -1059,6 +1064,7 @@ class MissionExecutor:
         record: MissionRecord,
         step_id: str,
         context: ExecutionContext,
+        on_step_update: Callable[[MissionStep], None] | None = None,
     ) -> StepOutcome:
         step = self.find_step(record, step_id)
         if not step:
@@ -1068,7 +1074,7 @@ class MissionExecutor:
         if not template:
             raise ValueError(f'Missing sub-agent template for capability "{step.capability}".')
         
-        return await self._execute_step(record, step, template, context)
+        return await self._execute_step(record, step, template, context, on_step_update)
 
     async def recover_failed_step(
         self,
@@ -1144,23 +1150,65 @@ class MissionExecutor:
             finished_at=utc_now_iso(),
         )
 
-    async def execute(self, record: MissionRecord, context: ExecutionContext) -> MissionRunResult:
+    async def execute(
+        self,
+        record: MissionRecord,
+        context: ExecutionContext,
+        on_step_update: Callable[[MissionStep], None] | None = None,
+    ) -> MissionRunResult:
         # Attempt to recover existing state if available
         existing_state = await self.file_service.load_mission_state(record.objective.id)
-        if existing_state:
-            print(f"Resuming mission {record.objective.id} from persisted state.")
-            # Merging logic could be more complex, but for now we focus on basic recovery parity
-            record.decision_log.extend(existing_state.get("decision_log", []))
-            record.replan_history.extend(existing_state.get("replan_history", []))
 
-        started_at = utc_now_iso()
         outputs: dict[str, Any] = {}
         memory_updates: list[str] = []
         step_reports: list[StepExecutionRecord] = []
         artifacts: list[MissionArtifact] = []
+
+        if existing_state:
+            print(f"Resuming mission {record.objective.id} from persisted state.")
+            record.decision_log = existing_state.get("decision_log", [])
+            record.replan_history = existing_state.get("replan_history", [])
+            record.plan_version = existing_state.get("plan_version")
+
+            outputs = existing_state.get("outputs", {})
+            memory_updates = existing_state.get("memory_updates", [])
+
+            for r in existing_state.get("step_reports", []):
+                diag = None
+                if r.get("diagnostics"):
+                    d = r["diagnostics"]
+                    diag = StepExecutionDiagnostics(
+                        overall_score=d.get("overall_score", 0.0),
+                        failure_class=d.get("failure_class", "none")
+                    )
+                step_reports.append(StepExecutionRecord(
+                    step_id=r["step_id"],
+                    started_at=r["started_at"],
+                    attempts=r.get("attempts", 1),
+                    summary=r.get("summary", ""),
+                    diagnostics=diag
+                ))
+
+            for a in existing_state.get("artifacts", []):
+                artifacts.append(MissionArtifact(
+                    id=a["id"],
+                    kind=a["kind"],
+                    title=a["title"],
+                    path=a["path"],
+                    created_at=a["created_at"],
+                    metadata=a.get("metadata", {})
+                ))
+
+            step_statuses = existing_state.get("step_statuses", {})
+            plan = self._require_plan(record)
+            for step in plan.steps:
+                if step.id in step_statuses:
+                    step.status = step_statuses[step.id]
+
+        started_at = utc_now_iso()
         
-        plan = self._require_plan(record)
-        remaining_steps = {step.id for step in plan.steps}
+        remaining_steps: set[str] = set()
+        self._sync_remaining_steps(record, remaining_steps)
         
         while remaining_steps:
             active_plan = self._require_plan(record)
@@ -1188,7 +1236,13 @@ class MissionExecutor:
             
             batch_results = await asyncio.gather(
                 *[
-                    self._execute_step(record, step, template_by_capability[step.capability], context)
+                    self._execute_step(
+                        record,
+                        step,
+                        template_by_capability[step.capability],
+                        context,
+                        on_step_update,
+                    )
                     for step in batch
                 ],
                 return_exceptions=True,
@@ -1243,6 +1297,34 @@ class MissionExecutor:
                 "decision_log": record.decision_log,
                 "replan_history": record.replan_history,
                 "plan_version": record.plan_version,
+                "outputs": outputs,
+                "memory_updates": memory_updates,
+                "step_reports": [
+                    {
+                        "step_id": r.step_id,
+                        "started_at": r.started_at,
+                        "attempts": r.attempts,
+                        "summary": r.summary,
+                        "diagnostics": {
+                            "overall_score": r.diagnostics.overall_score,
+                            "failure_class": r.diagnostics.failure_class,
+                            # Add other diagnostics as needed
+                        } if r.diagnostics else None
+                    }
+                    for r in step_reports
+                ],
+                "artifacts": [
+                    {
+                        "id": a.id,
+                        "kind": a.kind,
+                        "title": a.title,
+                        "path": a.path,
+                        "created_at": a.created_at,
+                        "metadata": a.metadata
+                    }
+                    for a in artifacts
+                ],
+                "step_statuses": {s.id: s.status for s in active_plan.steps}
             })
 
             await self.audit_service.record(
