@@ -43,18 +43,34 @@ const blockingSleep = (durationMs: number) => {
 };
 
 export class LocalJsonStore<T> {
-  constructor(private readonly baseDirectory: string) {
-    mkdirSync(baseDirectory, { recursive: true });
+  private readonly baseDirectory: string;
+
+  constructor(baseDirectory: string) {
+    this.baseDirectory = path.resolve(baseDirectory);
+    mkdirSync(this.baseDirectory, { recursive: true });
   }
 
   private toPath(key: string) {
+    if (path.isAbsolute(key)) {
+      throw new Error(`Absolute paths are not allowed in JSON store keys: "${key}"`);
+    }
+
     const relative = key
-      .split("/")
-      .filter(Boolean)
+      .split(/[\\/]/)
+      .filter((segment) => segment && segment !== ".." && segment !== ".")
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const absoluteResolved = path.resolve(this.baseDirectory, `${relative}.json`);
+    const baseWithTrailingSep = this.baseDirectory.endsWith(path.sep)
+      ? this.baseDirectory
+      : `${this.baseDirectory}${path.sep}`;
+
+    if (!absoluteResolved.startsWith(baseWithTrailingSep)) {
+      throw new Error(`Path traversal detected in JSON store key: "${key}"`);
+    }
+
+    return absoluteResolved;
   }
 
   private readPath(filePath: string) {
