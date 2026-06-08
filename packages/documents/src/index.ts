@@ -48,13 +48,25 @@ export class LocalJsonStore<T> {
   }
 
   private toPath(key: string) {
+    if (path.isAbsolute(key)) {
+      throw new Error(`Absolute keys are not allowed: ${key}`);
+    }
+
     const relative = key
-      .split("/")
+      .split(/[\\/]/)
       .filter(Boolean)
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const absoluteBase = path.resolve(this.baseDirectory);
+    const absoluteResolved = path.resolve(absoluteBase, `${relative}.json`);
+
+    const baseWithTrailingSep = absoluteBase.endsWith(path.sep) ? absoluteBase : absoluteBase + path.sep;
+    if (!absoluteResolved.startsWith(baseWithTrailingSep) && absoluteResolved !== absoluteBase) {
+      throw new Error(`Key "${key}" resolves outside of base directory.`);
+    }
+
+    return absoluteResolved;
   }
 
   private readPath(filePath: string) {
