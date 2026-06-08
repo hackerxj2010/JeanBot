@@ -4,7 +4,7 @@ import json
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .adapters import (
     DeterministicRuntimeService,
@@ -125,9 +125,15 @@ class MissionExecutorService:
             policy_service=policy_service,
         )
 
-    async def execute_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
+    async def execute_payload(
+        self,
+        mission_payload: dict[str, Any],
+        on_step_update: Callable[[str, str], Any] | None = None,
+    ) -> MissionRunResult:
         bundle = self.build_bundle(mission_payload)
-        result = await bundle.executor.execute(bundle.record, bundle.context)
+        result = await bundle.executor.execute(
+            bundle.record, bundle.context, on_step_update=on_step_update
+        )
         self._persist_run_summary(bundle, result)
         return result
 
