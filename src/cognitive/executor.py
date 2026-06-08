@@ -5,7 +5,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 
 def sleep_ms(ms: int) -> Awaitable[None]:
@@ -1144,7 +1144,32 @@ class MissionExecutor:
             finished_at=utc_now_iso(),
         )
 
-    async def execute(self, record: MissionRecord, context: ExecutionContext) -> MissionRunResult:
+    async def _wrapped_execute_step(
+        self,
+        record: MissionRecord,
+        step: MissionStep,
+        template: SubAgentTemplate,
+        context: ExecutionContext,
+        on_step_update: Callable[[str, str], Any] | None = None,
+    ) -> StepOutcome:
+        if on_step_update:
+            on_step_update(step.id, "started")
+        try:
+            result = await self._execute_step(record, step, template, context)
+            if on_step_update:
+                on_step_update(step.id, "completed")
+            return result
+        except Exception as e:
+            if on_step_update:
+                on_step_update(step.id, "failed")
+            raise e
+
+    async def execute(
+        self,
+        record: MissionRecord,
+        context: ExecutionContext,
+        on_step_update: Callable[[str, str], Any] | None = None,
+    ) -> MissionRunResult:
         # Attempt to recover existing state if available
         existing_state = await self.file_service.load_mission_state(record.objective.id)
         if existing_state:
@@ -1167,6 +1192,10 @@ class MissionExecutor:
             template_by_capability = self._template_by_capability(record)
             self._promote_ready_steps(active_plan.steps)
             self._sync_remaining_steps(record, remaining_steps)
+
+            if not remaining_steps:
+                break
+
             ready_steps = [s for s in active_plan.steps if s.status == "ready"]
             
             if not ready_steps:
@@ -1188,7 +1217,13 @@ class MissionExecutor:
             
             batch_results = await asyncio.gather(
                 *[
-                    self._execute_step(record, step, template_by_capability[step.capability], context)
+                    self._wrapped_execute_step(
+                        record,
+                        step,
+                        template_by_capability[step.capability],
+                        context,
+                        on_step_update,
+                    )
                     for step in batch
                 ],
                 return_exceptions=True,
