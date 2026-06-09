@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Protocol
 
@@ -1144,24 +1144,51 @@ class MissionExecutor:
             finished_at=utc_now_iso(),
         )
 
-    async def execute(self, record: MissionRecord, context: ExecutionContext) -> MissionRunResult:
+    async def execute(
+        self,
+        record: MissionRecord,
+        context: ExecutionContext,
+        on_step_update: Any | None = None,
+    ) -> MissionRunResult:
         # Attempt to recover existing state if available
         existing_state = await self.file_service.load_mission_state(record.objective.id)
         if existing_state:
-            print(f"Resuming mission {record.objective.id} from persisted state.")
             # Merging logic could be more complex, but for now we focus on basic recovery parity
-            record.decision_log.extend(existing_state.get("decision_log", []))
-            record.replan_history.extend(existing_state.get("replan_history", []))
+            record.decision_log = existing_state.get("decision_log", [])
+            record.replan_history = existing_state.get("replan_history", [])
+            record.plan_version = existing_state.get("plan_version")
+            if "active_execution" in existing_state:
+                # We need to reconstruct ActiveExecutionState from dict
+                ae = existing_state["active_execution"]
+                record.active_execution = ActiveExecutionState(
+                    started_at=ae.get("started_at", utc_now_iso()),
+                    outputs=ae.get("outputs", {}),
+                    memory_updates=ae.get("memory_updates", []),
+                    step_reports=[
+                        StepExecutionRecord(
+                            step_id=r["step_id"],
+                            started_at=r["started_at"],
+                            attempts=r["attempts"],
+                            summary=r["summary"],
+                            diagnostics=StepExecutionDiagnostics(**r["diagnostics"]) if r.get("diagnostics") else None
+                        ) for r in ae.get("step_reports", [])
+                    ],
+                    artifacts=[
+                        MissionArtifact(**a) for a in ae.get("artifacts", [])
+                    ]
+                )
 
-        started_at = utc_now_iso()
-        outputs: dict[str, Any] = {}
-        memory_updates: list[str] = []
-        step_reports: list[StepExecutionRecord] = []
-        artifacts: list[MissionArtifact] = []
-        
+        if not record.active_execution:
+            record.active_execution = ActiveExecutionState(started_at=utc_now_iso())
+
+        active_execution = record.active_execution
         plan = self._require_plan(record)
-        remaining_steps = {step.id for step in plan.steps}
-        
+        remaining_steps = {step.id for step in plan.steps if step.status not in ("completed", "skipped")}
+
+        if not remaining_steps:
+            # Mission already completed
+            return await self.finalize_distributed_execution(record, context)
+
         while remaining_steps:
             active_plan = self._require_plan(record)
             template_by_capability = self._template_by_capability(record)
@@ -1186,6 +1213,10 @@ class MissionExecutor:
                 },
             )
             
+            if on_step_update:
+                for step in batch:
+                    on_step_update(step.id, "started")
+
             batch_results = await asyncio.gather(
                 *[
                     self._execute_step(record, step, template_by_capability[step.capability], context)
@@ -1200,17 +1231,21 @@ class MissionExecutor:
             for i, result in enumerate(batch_results):
                 step = batch[i]
                 if isinstance(result, StepOutcome):
-                    outputs[step.id] = {
+                    if on_step_update:
+                        on_step_update(step.id, "completed")
+                    active_execution.outputs[step.id] = {
                         "assignee": step.assignee,
                         "run_id": result.run_id,
                         "result": result.output,
                         "payload_preview": json_preview(result.output.get("providerResponses", [])),
                     }
-                    memory_updates.append(result.memory_text)
-                    step_reports.append(result.report)
-                    artifacts.append(result.artifact)
+                    active_execution.memory_updates.append(result.memory_text)
+                    active_execution.step_reports.append(result.report)
+                    active_execution.artifacts.append(result.artifact)
                     remaining_steps.discard(step.id)
                 else:
+                    if on_step_update:
+                        on_step_update(step.id, "failed")
                     if isinstance(result, StepExecutionFailure):
                         patched = await self._apply_adaptive_replan(record, result, context)
                         if patched:
@@ -1239,11 +1274,22 @@ class MissionExecutor:
             await self._update_workspace_context(record, context)
 
             # Persist state after each batch for recovery
-            await self.file_service.save_mission_state(record.objective.id, {
-                "decision_log": record.decision_log,
-                "replan_history": record.replan_history,
-                "plan_version": record.plan_version,
-            })
+            await self.file_service.save_mission_state(
+                record.objective.id,
+                {
+                    "decision_log": record.decision_log,
+                    "replan_history": record.replan_history,
+                    "plan_version": record.plan_version,
+                    "step_statuses": {s.id: s.status for s in active_plan.steps},
+                    "active_execution": {
+                        "started_at": active_execution.started_at,
+                        "outputs": active_execution.outputs,
+                        "memory_updates": active_execution.memory_updates,
+                        "step_reports": [asdict(r) for r in active_execution.step_reports],
+                        "artifacts": [asdict(a) for a in active_execution.artifacts],
+                    }
+                },
+            )
 
             await self.audit_service.record(
                 "mission.batch.completed",
@@ -1261,21 +1307,21 @@ class MissionExecutor:
         
         decision_artifact = await self._persist_decision_log_artifact(record, context)
         if decision_artifact:
-            artifacts.append(decision_artifact)
-        
-        ordered_reports = self._ordered_reports(record, step_reports)
-        metrics = self.intelligence.build_mission_metrics(ordered_reports, artifacts, record.decision_log)
+            active_execution.artifacts.append(decision_artifact)
+
+        ordered_reports = self._ordered_reports(record, active_execution.step_reports)
+        metrics = self.intelligence.build_mission_metrics(ordered_reports, active_execution.artifacts, record.decision_log)
         gaps = self.intelligence.build_mission_gaps(ordered_reports)
-        report_content = self._build_mission_report(record, ordered_reports, artifacts)
-        
+        report_content = self._build_mission_report(record, ordered_reports, active_execution.artifacts)
+
         report_path = await self.file_service.write_artifact(
             context.workspace_root,
             record.objective.id,
             "mission-report.md",
             report_content,
         )
-        
-        artifacts.append(
+
+        active_execution.artifacts.append(
             MissionArtifact(
                 id=str(uuid.uuid4()),
                 kind="report",
@@ -1288,19 +1334,19 @@ class MissionExecutor:
                 },
             )
         )
-        
+
         return MissionRunResult(
             mission_id=record.objective.id,
             status="completed",
             execution_mode="local",
             verification_summary=self.intelligence.build_verification_summary(record, ordered_reports, metrics),
-            outputs=outputs,
-            memory_updates=memory_updates,
+            outputs=active_execution.outputs,
+            memory_updates=active_execution.memory_updates,
             step_reports=ordered_reports,
-            artifacts=artifacts,
-            metrics={**metrics, "total_artifacts": len(artifacts)},
+            artifacts=active_execution.artifacts,
+            metrics={**metrics, "total_artifacts": len(active_execution.artifacts)},
             gaps=gaps,
             decision_log=record.decision_log,
-            started_at=started_at,
+            started_at=active_execution.started_at,
             finished_at=utc_now_iso(),
         )

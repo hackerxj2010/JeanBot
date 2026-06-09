@@ -125,9 +125,17 @@ class MissionExecutorService:
             policy_service=policy_service,
         )
 
-    async def execute_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
+    async def execute_payload(
+        self,
+        mission_payload: dict[str, Any],
+        on_step_update: Any | None = None,
+    ) -> MissionRunResult:
         bundle = self.build_bundle(mission_payload)
-        result = await bundle.executor.execute(bundle.record, bundle.context)
+        result = await bundle.executor.execute(
+            bundle.record,
+            bundle.context,
+            on_step_update=on_step_update,
+        )
         self._persist_run_summary(bundle, result)
         return result
 
@@ -140,6 +148,20 @@ class MissionExecutorService:
 
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
+
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any] | None:
+        path = self._mission_dir(mission_id) / "mission-payload.json"
+        if not path.exists():
+            return None
+        payload = json.loads(path.read_text(encoding="utf-8"))
+
+        # Load latest state if available
+        bundle = self.build_bundle(payload)
+        state = asyncio.run(bundle.file_service.load_mission_state(mission_id))
+        if state:
+            payload.update(state)
+
+        return payload
 
     def write_payload_template(self, path: str) -> str:
         payload = {
@@ -203,7 +225,15 @@ class MissionExecutorService:
         raw_steps = mission_payload.get("steps")
         if not raw_steps:
             raw_steps = self._default_steps_for_objective(mission_payload["objective"])
-        steps = [self._build_step(index, item) for index, item in enumerate(raw_steps, start=1)]
+
+        step_statuses = mission_payload.get("step_statuses", {})
+        steps = []
+        for index, item in enumerate(raw_steps, start=1):
+            step = self._build_step(index, item)
+            if step.id in step_statuses:
+                step.status = step_statuses[step.id]
+            steps.append(step)
+
         return MissionPlan(
             version=int(mission_payload.get("plan_version", mission_payload.get("planVersion", 1))),
             steps=steps,
