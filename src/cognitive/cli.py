@@ -36,6 +36,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+class ANSI:
+    OKBLUE = "\033[94m"
+    OKGREEN = "\033[92m"
+    FAIL = "\033[91m"
+    ENDC = "\033[0m"
+    BOLD = "\033[1m"
+
+
 async def run_shell(args: argparse.Namespace):
     try:
         import readline  # Enable history and line editing
@@ -43,13 +51,72 @@ async def run_shell(args: argparse.Namespace):
         pass
 
     service = MissionExecutorService(workspace_root=args.workspace_root, mode=args.mode)
-    print(f"JeanBot interactive shell ({args.mode} mode)")
+    print(f"{ANSI.BOLD}JeanBot interactive shell{ANSI.ENDC} ({args.mode} mode)")
     print(f"Workspace: {args.workspace_root} ({args.workspace_id})")
     print("Type 'exit' or 'quit' to end session. Type 'help' for commands.")
 
     last_result = None
     mission_id = f"shell-{uuid.uuid4().hex[:8]}"
     history: list[str] = []
+
+    def on_step_update(step_id: str, status: str):
+        color = ANSI.OKBLUE if status == "started" else ANSI.OKGREEN if status == "completed" else ANSI.FAIL
+        print(f"  [{color}{status.upper()}{ANSI.ENDC}] {step_id}")
+
+    async def handle_view(path_str: str):
+        try:
+            path = Path(path_str)
+            # Basic path safety check
+            if not str(path.absolute()).startswith(str(Path(args.workspace_root).absolute())):
+                print(f"{ANSI.FAIL}Error: Access denied to path outside workspace root.{ANSI.ENDC}")
+                return
+
+            if not path.exists():
+                print(f"{ANSI.FAIL}Error: File not found: {path_str}{ANSI.ENDC}")
+                return
+
+            if path.is_dir():
+                print(f"Directory: {path_str}")
+                for item in sorted(path.iterdir()):
+                    print(f"  {'DIR ' if item.is_dir() else 'FILE'} {item.name}")
+                return
+
+            # Skip binary files
+            with open(path, "rb") as f:
+                chunk = f.read(8000)
+                if b"\x00" in chunk:
+                    print(f"{ANSI.FAIL}Error: Binary file cannot be displayed.{ANSI.ENDC}")
+                    return
+
+            print(f"\n{ANSI.BOLD}--- {path_str} ---{ANSI.ENDC}")
+            print(path.read_text(encoding="utf-8"))
+            print(f"{ANSI.BOLD}--- END ---{ANSI.ENDC}\n")
+        except Exception as e:
+            print(f"{ANSI.FAIL}Error reading file: {e}{ANSI.ENDC}")
+
+    async def handle_resume(mid: str):
+        nonlocal mission_id, last_result
+        try:
+            payload = service.get_mission_payload(mid)
+            if not payload:
+                print(f"{ANSI.FAIL}Error: Mission not found or state missing for ID: {mid}{ANSI.ENDC}")
+                return
+
+            print(f"Resuming mission: {mid}")
+            mission_id = mid
+
+            last_result = await service.execute_payload(payload, on_step_update=on_step_update)
+            print_result(last_result)
+        except Exception as e:
+            print(f"{ANSI.FAIL}Error resuming mission: {e}{ANSI.ENDC}")
+
+    def print_result(result):
+        print(f"\nStatus: {result.status}")
+        print(f"Summary: {result.verification_summary}")
+        if result.artifacts:
+            print(f"Artifacts: {len(result.artifacts)}")
+            for artifact in result.artifacts:
+                print(f"  - {artifact.title}: {artifact.path}")
 
     while True:
         try:
@@ -65,6 +132,11 @@ async def run_shell(args: argparse.Namespace):
                 print("Commands:")
                 print("  help              Show this help")
                 print("  history           Show command history")
+                print("  status            Show last mission status")
+                print("  plan              Show current mission plan")
+                print("  artifacts         List mission artifacts")
+                print("  view <path>       View artifact or file content")
+                print("  resume <id>       Resume mission by ID")
                 print("  exit | quit       Exit shell")
                 print("  <objective>       Plan and execute a mission")
                 print("  refine <feedback> Refine the last mission result with feedback")
@@ -73,6 +145,41 @@ async def run_shell(args: argparse.Namespace):
             if line.lower() == "history":
                 for i, cmd in enumerate(history, 1):
                     print(f"  {i:3}  {cmd}")
+                continue
+
+            if line.lower() == "status":
+                if not last_result:
+                    print("No mission run yet.")
+                else:
+                    print_result(last_result)
+                    print(f"Metrics: {json.dumps(last_result.metrics, indent=2)}")
+                continue
+
+            if line.lower() == "artifacts":
+                if not last_result or not last_result.artifacts:
+                    print("No artifacts available.")
+                else:
+                    for a in last_result.artifacts:
+                        print(f"[{a.kind}] {a.title}: {a.path}")
+                continue
+
+            if line.lower().startswith("view "):
+                path_to_view = line[5:].strip()
+                await handle_view(path_to_view)
+                continue
+
+            if line.lower().startswith("resume "):
+                mid_to_resume = line[7:].strip()
+                await handle_resume(mid_to_resume)
+                continue
+
+            if line.lower() == "plan":
+                if not last_result:
+                    print("No active plan.")
+                else:
+                    for report in last_result.step_reports:
+                        status = "✓" if report.diagnostics and report.diagnostics.failure_class == "none" else "✗"
+                        print(f"  {status} {report.step_id}: {report.summary[:100]}")
                 continue
 
             if line.lower().startswith("refine "):
@@ -98,19 +205,13 @@ async def run_shell(args: argparse.Namespace):
             }
 
             print(f"Executing: {title}")
-            last_result = await service.execute_payload(payload)
-
-            print(f"\nStatus: {last_result.status}")
-            print(f"Summary: {last_result.verification_summary}")
-            if last_result.artifacts:
-                print(f"Artifacts: {len(last_result.artifacts)}")
-                for artifact in last_result.artifacts:
-                    print(f"  - {artifact.title}: {artifact.path}")
+            last_result = await service.execute_payload(payload, on_step_update=on_step_update)
+            print_result(last_result)
 
         except KeyboardInterrupt:
             print("\nInterrupt received, type 'exit' to quit.")
         except Exception as e:
-            print(f"\nError: {e}")
+            print(f"\n{ANSI.FAIL}Error: {e}{ANSI.ENDC}")
 
 
 async def run_command(args: argparse.Namespace) -> dict:
