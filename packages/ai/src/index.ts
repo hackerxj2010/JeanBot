@@ -12,52 +12,71 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+const contentHashFor = (value: string, skipNormalize = false) =>
+  crypto.hash("sha256", skipNormalize ? value : normalizeText(value), "hex");
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  const hash = crypto.hash("sha256", `${seed}:${index}`, "buffer");
+  const digest = Buffer.from(hash);
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
+  const hash = contentHashFor(normalized, true);
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index++) {
     const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+    // Round to 8 decimal places using mathematical operations (sign-aware for consistency with toFixed)
+    values[index] = Math.sign(centered) * Math.round(Math.abs(centered) * 1e8) / 1e8;
+  }
   return normalizeVector(values);
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const length = values.length;
+  if (length === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  let sumSquared = 0;
+  for (let i = 0; i < length; i++) {
+    const value = values[i];
+    sumSquared += value * value;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sumSquared);
+  const result = new Array(length);
+  if (magnitude === 0) {
+    for (let i = 0; i < length; i++) {
+      result[i] = 0;
+    }
+    return result;
+  }
+
+  for (let i = 0; i < length; i++) {
+    const value = values[i] / magnitude;
+    // Round to 8 decimal places using mathematical operations
+    result[i] = Math.sign(value) * Math.round(Math.abs(value) * 1e8) / 1e8;
+  }
+
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
   text: string,
   values: number[],
   provider: EmbeddingProvider,
-  model: string
+  model: string,
+  options: { skipNormalize?: boolean; skipNormalizeVector?: boolean } = {}
 ): EmbeddingVectorRecord => ({
-  values: normalizeVector(values),
+  values: options.skipNormalizeVector ? values : normalizeVector(values),
   dimensions: values.length,
   provider,
   model,
   generatedAt: new Date().toISOString(),
-  contentHash: contentHashFor(text)
+  contentHash: contentHashFor(text, options.skipNormalize)
 });
 
 const sleep = (timeMs: number) =>
@@ -194,7 +213,11 @@ export const generateEmbeddings = async (
 
   if (!useLive) {
     return normalizedInputs.map((input) =>
-      toEmbeddingVectorRecord(input, syntheticVector(input), provider, selection.model)
+      // syntheticVector already normalizes the text and the vector
+      toEmbeddingVectorRecord(input, syntheticVector(input), provider, selection.model, {
+        skipNormalize: true,
+        skipNormalizeVector: true
+      })
     );
   }
 
@@ -206,7 +229,11 @@ export const generateEmbeddings = async (
   return batchedVectors
     .flat()
     .map((values, index) =>
-      toEmbeddingVectorRecord(normalizedInputs[index], values, provider, selection.model)
+      toEmbeddingVectorRecord(normalizedInputs[index], values, provider, selection.model, {
+        skipNormalize: true,
+        // OpenAI vectors are usually normalized, but toEmbeddingVectorRecord ensures it
+        skipNormalizeVector: false
+      })
     );
 };
 
