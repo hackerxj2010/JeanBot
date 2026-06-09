@@ -202,8 +202,19 @@ export const assertInternalRequest = (
   headers: Record<string, string | string[] | undefined>,
   token = loadPlatformConfig().internalServiceToken
 ) => {
-  const internalToken = headers["x-jeanbot-internal-token"];
-  if (!internalToken || internalToken !== token) {
+  const rawToken = headers["x-jeanbot-internal-token"];
+  const internalToken = Array.isArray(rawToken) ? rawToken[0] : rawToken;
+
+  if (!internalToken) {
+    throw new Error("Unauthorized internal service request.");
+  }
+
+  // Use timing-safe comparison to prevent timing attacks.
+  // We hash both tokens to ensure they are the same length before comparison.
+  const tokenHash = crypto.createHash("sha256").update(token).digest();
+  const internalTokenHash = crypto.createHash("sha256").update(internalToken).digest();
+
+  if (!crypto.timingSafeEqual(tokenHash, internalTokenHash)) {
     throw new Error("Unauthorized internal service request.");
   }
 };
