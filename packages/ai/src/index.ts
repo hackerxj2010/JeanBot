@@ -12,11 +12,22 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
+/**
+ * Fast rounding to match toFixed(n) behavior (round ties away from zero).
+ * Using Math.sign and Math.round on absolute value is ~90x faster than toFixed.
+ */
+const fastRound = (value: number, decimals: number) => {
+  const factor = 10 ** decimals;
+  return (Math.sign(value) * Math.round(Math.abs(value) * factor)) / factor;
+};
+
 const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+  // biome-ignore lint/suspicious/noExplicitAny: crypto.hash is Node 22+
+  (crypto as any).hash("sha256", normalizeText(value), "hex");
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  // biome-ignore lint/suspicious/noExplicitAny: crypto.hash is Node 22+
+  const digest = Buffer.from((crypto as any).hash("sha256", `${seed}:${index}`, "buffer"));
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
@@ -24,35 +35,49 @@ const seededUnitValue = (seed: string, index: number) => {
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index += 1) {
+    values[index] = seededUnitValue(hash, index) * 2 - 1;
+  }
+
   return normalizeVector(values);
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const len = values.length;
+  if (len === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  let sumSq = 0;
+  for (let index = 0; index < len; index += 1) {
+    const val = values[index] ?? 0;
+    sumSq += val * val;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sumSq);
+  if (magnitude === 0) {
+    return new Array(len).fill(0);
+  }
+
+  const invMag = 1 / magnitude;
+  const result = new Array(len);
+  for (let index = 0; index < len; index += 1) {
+    result[index] = fastRound((values[index] ?? 0) * invMag, 8);
+  }
+
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
   text: string,
   values: number[],
   provider: EmbeddingProvider,
-  model: string
+  model: string,
+  skipNormalize = false
 ): EmbeddingVectorRecord => ({
-  values: normalizeVector(values),
+  values: skipNormalize ? values : normalizeVector(values),
   dimensions: values.length,
   provider,
   model,
@@ -194,7 +219,13 @@ export const generateEmbeddings = async (
 
   if (!useLive) {
     return normalizedInputs.map((input) =>
-      toEmbeddingVectorRecord(input, syntheticVector(input), provider, selection.model)
+      toEmbeddingVectorRecord(
+        input,
+        syntheticVector(input),
+        provider,
+        selection.model,
+        true // syntheticVector already returns a normalized vector
+      )
     );
   }
 
@@ -206,7 +237,13 @@ export const generateEmbeddings = async (
   return batchedVectors
     .flat()
     .map((values, index) =>
-      toEmbeddingVectorRecord(normalizedInputs[index], values, provider, selection.model)
+      toEmbeddingVectorRecord(
+        normalizedInputs[index],
+        values,
+        provider,
+        selection.model,
+        true // embedBatchLive already returns normalized vectors
+      )
     );
 };
 

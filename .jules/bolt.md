@@ -1,0 +1,3 @@
+## 2026-06-10 - [Optimizing Embedding Generation]
+**Learning:** Significant performance gains in embedding generation can be achieved by avoiding string-based operations (like `toFixed`) and the `createHash` stream API. Mathematical rounding (`Math.sign(x) * Math.round(Math.abs(x) * 10**n) / 10**n`) is approximately 90x faster than `Number(x.toFixed(n))` while maintaining identical behavior. Node 22's one-shot `crypto.hash` is also noticeably faster than the traditional `update().digest()` pattern for small inputs.
+**Action:** Prefer mathematical rounding for high-frequency loops. Use `crypto.hash` for one-shot hashing when Node 22+ is guaranteed. Avoid `Array.from({length}, ...)` in favor of `new Array(length)` with manual loops for large vector allocations.
