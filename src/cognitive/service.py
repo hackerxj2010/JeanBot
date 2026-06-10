@@ -131,6 +131,30 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any]:
+        mission_dir = self._mission_dir(mission_id)
+        payload_path = mission_dir / "mission-payload.json"
+        if not payload_path.exists():
+            raise ValueError(f"Mission {mission_id} payload not found.")
+
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+
+        # Merge with persisted state if available
+        state_path = (
+            Path(self.workspace_root) / ".jeanbot" / "state" / f"mission-{mission_id}.json"
+        )
+        if state_path.exists():
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            payload["decision_log"] = state.get("decision_log", [])
+            payload["replan_history"] = state.get("replan_history", [])
+            payload["plan_version"] = state.get("plan_version", payload.get("plan_version"))
+            if "steps" in state:
+                payload["steps"] = state["steps"]
+            if "active_execution" in state:
+                payload["active_execution"] = state["active_execution"]
+
+        return payload
+
     async def finalize_distributed_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
         bundle = self.build_bundle(mission_payload)
         bundle.record.active_execution = self._build_active_execution(mission_payload)
