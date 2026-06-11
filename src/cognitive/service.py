@@ -77,6 +77,7 @@ class MissionExecutorService:
             decision_log=list(mission_payload.get("decision_log", [])),
             replan_history=list(mission_payload.get("replan_history", [])),
             replan_count=len(mission_payload.get("replan_history", [])),
+            active_execution=self._build_active_execution(mission_payload),
         )
         context = ExecutionContext(
             workspace_root=self.workspace_root,
@@ -125,15 +126,46 @@ class MissionExecutorService:
             policy_service=policy_service,
         )
 
-    async def execute_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
+    async def execute_payload(
+        self, mission_payload: dict[str, Any], on_step_update: Any | None = None
+    ) -> MissionRunResult:
         bundle = self.build_bundle(mission_payload)
-        result = await bundle.executor.execute(bundle.record, bundle.context)
-        self._persist_run_summary(bundle, result)
-        return result
+        try:
+            result = await bundle.executor.execute(
+                bundle.record, bundle.context, on_step_update=on_step_update
+            )
+            self._persist_run_summary(bundle, result)
+            return result
+        except Exception:
+            # Persist whatever state we have even on failure to allow resumption
+            self._persist_run_summary(bundle, None)
+            raise
+
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any] | None:
+        mission_dir = self._mission_dir(mission_id)
+        payload_path = mission_dir / "mission-payload.json"
+        if not payload_path.exists():
+            return None
+
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+
+        # Check for latest state to merge
+        state_path = (
+            Path(self.workspace_root) / ".jeanbot" / "state" / f"mission-{mission_id}.json"
+        )
+        if state_path.exists():
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            payload["decision_log"] = state.get("decision_log", [])
+            payload["replan_history"] = state.get("replan_history", [])
+            payload["plan_version"] = state.get("plan_version")
+            payload["active_execution"] = state.get("active_execution")
+
+        return payload
 
     async def finalize_distributed_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
         bundle = self.build_bundle(mission_payload)
-        bundle.record.active_execution = self._build_active_execution(mission_payload)
+        if not bundle.record.active_execution:
+            raise ValueError("distributed payload requires active_execution")
         result = await bundle.executor.finalize_distributed_execution(bundle.record, bundle.context)
         self._persist_run_summary(bundle, result)
         return result
@@ -182,13 +214,13 @@ class MissionExecutorService:
     def _persist_run_summary(
         self,
         bundle: MissionExecutionBundle,
-        result: MissionRunResult,
+        result: MissionRunResult | None,
     ) -> None:
         mission_dir = self._mission_dir(bundle.record.objective.id)
         summary = {
             "mission": asdict(bundle.record.objective),
             "plan_version": bundle.record.plan_version,
-            "result": self._result_to_dict(result),
+            "result": self._result_to_dict(result) if result else None,
             "audit_summary": bundle.audit_service.summarize(),
             "memory_summary": bundle.memory_service.summarize(bundle.record.objective.workspace_id),
             "artifact_paths": bundle.file_service.artifact_paths(bundle.record.objective.id),
@@ -247,10 +279,10 @@ class MissionExecutorService:
             },
         ]
 
-    def _build_active_execution(self, mission_payload: dict[str, Any]) -> ActiveExecutionState:
+    def _build_active_execution(self, mission_payload: dict[str, Any]) -> ActiveExecutionState | None:
         active = mission_payload.get("active_execution", mission_payload.get("activeExecution"))
         if not active:
-            raise ValueError("distributed payload requires active_execution")
+            return None
         reports = [
             StepExecutionRecord(
                 step_id=item["step_id"],

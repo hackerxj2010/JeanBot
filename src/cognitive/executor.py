@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Protocol
 
@@ -1144,38 +1144,54 @@ class MissionExecutor:
             finished_at=utc_now_iso(),
         )
 
-    async def execute(self, record: MissionRecord, context: ExecutionContext) -> MissionRunResult:
+    async def execute(
+        self,
+        record: MissionRecord,
+        context: ExecutionContext,
+        on_step_update: Any | None = None,
+    ) -> MissionRunResult:
         # Attempt to recover existing state if available
         existing_state = await self.file_service.load_mission_state(record.objective.id)
         if existing_state:
             print(f"Resuming mission {record.objective.id} from persisted state.")
-            # Merging logic could be more complex, but for now we focus on basic recovery parity
-            record.decision_log.extend(existing_state.get("decision_log", []))
-            record.replan_history.extend(existing_state.get("replan_history", []))
+            record.decision_log = existing_state.get("decision_log", [])
+            record.replan_history = existing_state.get("replan_history", [])
+            record.plan_version = existing_state.get("plan_version")
 
         started_at = utc_now_iso()
         outputs: dict[str, Any] = {}
         memory_updates: list[str] = []
         step_reports: list[StepExecutionRecord] = []
         artifacts: list[MissionArtifact] = []
-        
+
+        # If we have an active execution state already, restore it
+        if record.active_execution:
+            started_at = record.active_execution.started_at
+            outputs = record.active_execution.outputs
+            memory_updates = record.active_execution.memory_updates
+            step_reports = record.active_execution.step_reports
+            artifacts = record.active_execution.artifacts
+
         plan = self._require_plan(record)
-        remaining_steps = {step.id for step in plan.steps}
-        
+        remaining_steps: set[str] = set()
+        self._sync_remaining_steps(record, remaining_steps)
+
+        if not remaining_steps:
+            # All steps are already completed
+            return await self.finalize_distributed_execution(record, context)
+
         while remaining_steps:
             active_plan = self._require_plan(record)
             template_by_capability = self._template_by_capability(record)
             self._promote_ready_steps(active_plan.steps)
             self._sync_remaining_steps(record, remaining_steps)
             ready_steps = [s for s in active_plan.steps if s.status == "ready"]
-            
+
             if not ready_steps:
-                raise ValueError(
-                    f'Mission "{record.objective.id}" cannot make progress because no steps are ready.'
-                )
-            
+                break
+
             batch = self._select_batch(ready_steps, template_by_capability, context.max_parallelism)
-            
+
             await self.audit_service.record(
                 "mission.batch.started",
                 record.objective.id,
@@ -1185,18 +1201,30 @@ class MissionExecutor:
                     "step_ids": [s.id for s in batch],
                 },
             )
-            
+
+            async def _wrapped_execute_step(s, t):
+                if on_step_update:
+                    on_step_update(s.id, "started")
+                try:
+                    res = await self._execute_step(record, s, t, context)
+                    if on_step_update:
+                        on_step_update(s.id, "completed")
+                    return res
+                except Exception as e:
+                    if on_step_update:
+                        on_step_update(s.id, "failed")
+                    return e
+
             batch_results = await asyncio.gather(
                 *[
-                    self._execute_step(record, step, template_by_capability[step.capability], context)
+                    _wrapped_execute_step(step, template_by_capability[step.capability])
                     for step in batch
-                ],
-                return_exceptions=True,
+                ]
             )
-            
+
             replan_applied = False
             unrecoverable_failure = None
-            
+
             for i, result in enumerate(batch_results):
                 step = batch[i]
                 if isinstance(result, StepOutcome):
@@ -1238,12 +1266,40 @@ class MissionExecutor:
             
             await self._update_workspace_context(record, context)
 
+            # Update ActiveExecutionState for recovery
+            record.active_execution = ActiveExecutionState(
+                started_at=started_at,
+                outputs=outputs,
+                memory_updates=memory_updates,
+                step_reports=step_reports,
+                artifacts=artifacts,
+            )
+
             # Persist state after each batch for recovery
-            await self.file_service.save_mission_state(record.objective.id, {
-                "decision_log": record.decision_log,
-                "replan_history": record.replan_history,
-                "plan_version": record.plan_version,
-            })
+            await self.file_service.save_mission_state(
+                record.objective.id,
+                {
+                    "decision_log": record.decision_log,
+                    "replan_history": record.replan_history,
+                    "plan_version": record.plan_version,
+                    "active_execution": {
+                        "started_at": started_at,
+                        "outputs": outputs,
+                        "memory_updates": memory_updates,
+                        "step_reports": [
+                            {
+                                "step_id": r.step_id,
+                                "started_at": r.started_at,
+                                "attempts": r.attempts,
+                                "summary": r.summary,
+                                "diagnostics": asdict(r.diagnostics) if r.diagnostics else None,
+                            }
+                            for r in step_reports
+                        ],
+                        "artifacts": [asdict(a) for a in artifacts],
+                    },
+                },
+            )
 
             await self.audit_service.record(
                 "mission.batch.completed",
