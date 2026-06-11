@@ -10,13 +10,36 @@ const OPENAI_BATCH_SIZE = 32;
 const MAX_CONCURRENCY = 3;
 const MAX_RETRIES = 2;
 
+/**
+ * Rounds a number to a specified number of decimal places.
+ * Using mathematical operations is significantly faster than toFixed(n).
+ * Matches toFixed(n) behavior: rounds ties away from zero.
+ */
+const fastRound = (x: number, n: number) => {
+  const p = 10 ** n;
+  return Math.sign(x) * Math.round(Math.abs(x) * p) / p;
+};
+
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+const contentHashFor = (value: string) => {
+  const normalized = normalizeText(value);
+  // @ts-ignore - crypto.hash is available in Node 21.7+
+  if (typeof crypto.hash === "function") {
+    return (crypto as any).hash("sha256", normalized, "hex");
+  }
+  return crypto.createHash("sha256").update(normalized).digest("hex");
+};
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  const input = `${seed}:${index}`;
+  let digest: Buffer;
+  // @ts-ignore - crypto.hash is available in Node 21.7+
+  if (typeof crypto.hash === "function") {
+    digest = (crypto as any).hash("sha256", input, "buffer");
+  } else {
+    digest = crypto.createHash("sha256").update(input).digest();
+  }
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
@@ -24,35 +47,49 @@ const seededUnitValue = (seed: string, index: number) => {
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  const values = new Array(dimensions);
+
+  for (let i = 0; i < dimensions; i++) {
+    const centered = seededUnitValue(hash, i) * 2 - 1;
+    values[i] = fastRound(centered, 8);
+  }
+
   return normalizeVector(values);
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const len = values.length;
+  if (len === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+  let sumSq = 0;
+  for (let i = 0; i < len; i++) {
+    const v = values[i];
+    sumSq += v * v;
+  }
+
+  const magnitude = Math.sqrt(sumSq);
   if (magnitude === 0) {
     return values.map(() => 0);
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const result = new Array(len);
+  for (let i = 0; i < len; i++) {
+    result[i] = fastRound(values[i] / magnitude, 8);
+  }
+
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
   text: string,
   values: number[],
   provider: EmbeddingProvider,
-  model: string
+  model: string,
+  skipNormalize = false
 ): EmbeddingVectorRecord => ({
-  values: normalizeVector(values),
+  values: skipNormalize ? values : normalizeVector(values),
   dimensions: values.length,
   provider,
   model,
@@ -194,7 +231,7 @@ export const generateEmbeddings = async (
 
   if (!useLive) {
     return normalizedInputs.map((input) =>
-      toEmbeddingVectorRecord(input, syntheticVector(input), provider, selection.model)
+      toEmbeddingVectorRecord(input, syntheticVector(input), provider, selection.model, true)
     );
   }
 
@@ -206,7 +243,7 @@ export const generateEmbeddings = async (
   return batchedVectors
     .flat()
     .map((values, index) =>
-      toEmbeddingVectorRecord(normalizedInputs[index], values, provider, selection.model)
+      toEmbeddingVectorRecord(normalizedInputs[index], values, provider, selection.model, false)
     );
 };
 
