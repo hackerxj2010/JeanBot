@@ -12,52 +12,97 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+/**
+ * Faster rounding that matches Number(x.toFixed(8)) behavior
+ * by rounding ties away from zero.
+ */
+const round8 = (x: number) => Math.sign(x) * Math.round(Math.abs(x) * 1e8) / 1e8;
+
+// biome-ignore lint/suspicious/noExplicitAny: crypto.hash is available in Node 22 but missing in types
+const HAS_CRYPTO_HASH = typeof (crypto as any).hash === "function";
+
+const contentHashFor = (value: string, alreadyNormalized = false) => {
+  const normalized = alreadyNormalized ? value : normalizeText(value);
+  if (HAS_CRYPTO_HASH) {
+    // biome-ignore lint/suspicious/noExplicitAny: crypto.hash is available in Node 22 but missing in types
+    return (crypto as any).hash("sha256", normalized, "hex");
+  }
+  return crypto.createHash("sha256").update(normalized).digest("hex");
+};
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  const input = `${seed}:${index}`;
+  let digest: Buffer;
+  if (HAS_CRYPTO_HASH) {
+    // Node 22 crypto.hash returns a hex string by default or a Buffer/Uint8Array if specified.
+    // To be safe and compatible with readUInt32BE, we ensure it's a Buffer.
+    // biome-ignore lint/suspicious/noExplicitAny: crypto.hash is available in Node 22 but missing in types
+    const hashResult = (crypto as any).hash("sha256", input, "buffer");
+    digest = Buffer.isBuffer(hashResult) ? hashResult : Buffer.from(hashResult);
+  } else {
+    digest = crypto.createHash("sha256").update(input).digest();
+  }
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
 
-const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
-  const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
+const syntheticVector = (normalizedText: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
+  const hash = contentHashFor(normalizedText, true);
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index++) {
     const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+    // We skip rounding here because normalizeVector will do it
+    values[index] = centered;
+  }
   return normalizeVector(values);
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const length = values.length;
+  if (length === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  let sum = 0;
+  for (let i = 0; i < length; i++) {
+    const v = values[i];
+    if (v !== undefined) {
+      sum += v * v;
+    }
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sum);
+  const result = new Array(length);
+
+  if (magnitude === 0) {
+    for (let i = 0; i < length; i++) {
+      result[i] = 0;
+    }
+    return result;
+  }
+
+  for (let i = 0; i < length; i++) {
+    const v = values[i];
+    result[i] = v !== undefined ? round8(v / magnitude) : 0;
+  }
+
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
   text: string,
   values: number[],
   provider: EmbeddingProvider,
-  model: string
+  model: string,
+  skipNormalize = false,
+  alreadyNormalized = false
 ): EmbeddingVectorRecord => ({
-  values: normalizeVector(values),
+  values: skipNormalize ? values : normalizeVector(values),
   dimensions: values.length,
   provider,
   model,
   generatedAt: new Date().toISOString(),
-  contentHash: contentHashFor(text)
+  contentHash: contentHashFor(text, alreadyNormalized)
 });
 
 const sleep = (timeMs: number) =>
@@ -194,7 +239,14 @@ export const generateEmbeddings = async (
 
   if (!useLive) {
     return normalizedInputs.map((input) =>
-      toEmbeddingVectorRecord(input, syntheticVector(input), provider, selection.model)
+      toEmbeddingVectorRecord(
+        input,
+        syntheticVector(input, DEFAULT_EMBEDDING_DIMENSIONS),
+        provider,
+        selection.model,
+        true,
+        true
+      )
     );
   }
 
@@ -205,9 +257,20 @@ export const generateEmbeddings = async (
 
   return batchedVectors
     .flat()
-    .map((values, index) =>
-      toEmbeddingVectorRecord(normalizedInputs[index], values, provider, selection.model)
-    );
+    .map((values, index) => {
+      const input = normalizedInputs[index];
+      if (input === undefined) {
+        throw new Error(`Input missing for index ${index}`);
+      }
+      return toEmbeddingVectorRecord(
+        input,
+        values,
+        provider,
+        selection.model,
+        false,
+        true
+      );
+    });
 };
 
 export const generateEmbedding = async (
