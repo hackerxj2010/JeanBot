@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
+import { safeCompare } from "@jeanbot/security";
 import type { ServiceAuthContext, ServiceName } from "@jeanbot/types";
 
 export interface JeanbotPlatformConfig {
@@ -203,7 +204,11 @@ export const assertInternalRequest = (
   token = loadPlatformConfig().internalServiceToken
 ) => {
   const internalToken = headers["x-jeanbot-internal-token"];
-  if (!internalToken || internalToken !== token) {
+  if (
+    !internalToken ||
+    typeof internalToken !== "string" ||
+    !safeCompare(internalToken, token)
+  ) {
     throw new Error("Unauthorized internal service request.");
   }
 };

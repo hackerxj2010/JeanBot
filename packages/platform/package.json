@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@jeanbot/security": "workspace:*",
     "@jeanbot/types": "workspace:*"
   },
   "exports": {

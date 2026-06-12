@@ -171,6 +171,9 @@ importers:
 
   packages/platform:
     dependencies:
+      '@jeanbot/security':
+        specifier: workspace:*
+        version: link:../security
       '@jeanbot/types':
         specifier: workspace:*
         version: link:../types
