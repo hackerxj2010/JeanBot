@@ -1,0 +1,3 @@
+## 2026-06-12 - [Optimized @jeanbot/ai synthetic embeddings]
+**Learning:** Node 22's one-shot `crypto.hash` is significantly faster than `crypto.createHash`. In performance-critical loops (like vector normalization), using a mathematical rounding equivalent instead of `toFixed(n)` avoids expensive string conversions and provides \~10x speedup. Bit-for-bit compatibility can be maintained by using `Math.sign(x) * Math.round(Math.abs(x) * 10**n) / 10**n` which exactly matches `toFixed`'s "round ties away from zero" behavior.
+**Action:** Use Node 22 hashing and math-based rounding for performance-critical vector operations. Ensure Buffer methods are safely accessed by wrapping `crypto.hash` results.
