@@ -32,9 +32,24 @@ export const riskFromText = (text: string): RiskLevel => {
 
 export const redactSecrets = (input: string) => {
   return input
+    .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[REDACTED_ANTHROPIC_KEY]")
     .replace(/sk-[A-Za-z0-9_-]+/g, "[REDACTED_OPENAI_KEY]")
+    .replace(/ghp_[A-Za-z0-9_-]+/g, "[REDACTED_GITHUB_KEY]")
+    .replace(/gho_[A-Za-z0-9_-]+/g, "[REDACTED_GITHUB_KEY]")
+    .replace(/AKIA[0-9A-Z]{16}/g, "[REDACTED_AWS_KEY]")
     .replace(/AIza[A-Za-z0-9_-]+/g, "[REDACTED_GOOGLE_KEY]")
     .replace(/Bearer\s+[A-Za-z0-9._-]+/g, "Bearer [REDACTED_TOKEN]");
+};
+
+/**
+ * Constant-time string comparison to prevent timing attacks.
+ * Hashes both inputs with SHA-256 before comparison to ensure fixed-length
+ * buffers and prevent length leakage.
+ */
+export const safeCompare = (a: string, b: string): boolean => {
+  const hashA = crypto.createHash("sha256").update(a).digest();
+  const hashB = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
 };
 
 export const ensureLeastPrivilege = (
