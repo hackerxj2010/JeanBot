@@ -1,10 +1,30 @@
 import path from "node:path";
-
-import { describe, expect, it } from "vitest";
-
+import fs from "node:fs";
+import { describe, expect, it, afterAll } from "vitest";
 import { TerminalService } from "../../services/terminal-service/src/index.js";
 
-describe("TerminalService", () => {
+describe("TerminalService Security", () => {
+  it("prevents prefix bypass in resolveCwd", async () => {
+    // Setup environment
+    const originalAllowedRoot = process.env.JEANBOT_ALLOWED_WORKSPACE_ROOT;
+    // Use paths outside of the current project root to avoid the "currentDir" fallback
+    const mockRoot = path.resolve("/tmp/jeanbot-workspace");
+    process.env.JEANBOT_ALLOWED_WORKSPACE_ROOT = mockRoot;
+
+    const service = new TerminalService();
+
+    // Valid path
+    const validPath = path.resolve(mockRoot, "project");
+    expect(() => (service as any).resolveCwd(validPath)).not.toThrow();
+
+    // Malicious path that shares a prefix but is a different directory
+    const maliciousPath = path.resolve("/tmp/jeanbot-workspace-secret");
+    expect(() => (service as any).resolveCwd(maliciousPath)).toThrow(/is outside the allowed workspace root/);
+
+    // Restore
+    process.env.JEANBOT_ALLOWED_WORKSPACE_ROOT = originalAllowedRoot;
+  });
+
   it("records terminal executions, outputs, background jobs, and watches", async () => {
     const service = new TerminalService();
     const workspaceId = `terminal-workspace-${Date.now()}`;
