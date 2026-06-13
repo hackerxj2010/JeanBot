@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 
 def sleep_ms(ms: int) -> Awaitable[None]:
@@ -467,6 +468,7 @@ class MissionExecutor:
         sub_agent_service: SubAgentService,
         file_service: FileService,
         policy_service: PolicyService,
+        on_step_update: Callable[[str, str, dict[str, Any]], Any] | None = None,
     ):
         self.runtime = runtime
         self.memory_service = memory_service
@@ -474,6 +476,7 @@ class MissionExecutor:
         self.sub_agent_service = sub_agent_service
         self.file_service = file_service
         self.policy_service = policy_service
+        self.on_step_update = on_step_update
         self.intelligence = MissionExecutionIntelligence()
         self.replanner = AdaptiveReplanner()
 
@@ -1054,6 +1057,39 @@ class MissionExecutor:
     def find_step(self, record: MissionRecord, step_id: str) -> MissionStep | None:
         return next((s for s in self._require_plan(record).steps if s.id == step_id), None)
 
+    async def _wrapped_execute_step(
+        self,
+        record: MissionRecord,
+        step: MissionStep,
+        template: SubAgentTemplate,
+        context: ExecutionContext,
+    ) -> StepOutcome:
+        try:
+            if self.on_step_update:
+                self.on_step_update(step.id, "running", {"title": step.title})
+
+            result = await self._execute_step(record, step, template, context)
+
+            if self.on_step_update:
+                self.on_step_update(step.id, "completed", {"summary": result.report.summary})
+
+            return result
+        except Exception as e:
+            step.status = "failed"
+            if self.on_step_update:
+                self.on_step_update(step.id, "failed", {"error": str(e)})
+
+            await self.audit_service.record(
+                "mission.step.unhandled_failure",
+                step.id,
+                "agent-orchestrator",
+                {
+                    "mission_id": record.objective.id,
+                    "error": str(e),
+                },
+            )
+            raise
+
     async def execute_queued_step(
         self,
         record: MissionRecord,
@@ -1068,7 +1104,7 @@ class MissionExecutor:
         if not template:
             raise ValueError(f'Missing sub-agent template for capability "{step.capability}".')
         
-        return await self._execute_step(record, step, template, context)
+        return await self._wrapped_execute_step(record, step, template, context)
 
     async def recover_failed_step(
         self,
@@ -1148,7 +1184,7 @@ class MissionExecutor:
         # Attempt to recover existing state if available
         existing_state = await self.file_service.load_mission_state(record.objective.id)
         if existing_state:
-            print(f"Resuming mission {record.objective.id} from persisted state.")
+            logging.info(f"Resuming mission {record.objective.id} from persisted state.")
             # Merging logic could be more complex, but for now we focus on basic recovery parity
             record.decision_log.extend(existing_state.get("decision_log", []))
             record.replan_history.extend(existing_state.get("replan_history", []))
@@ -1160,8 +1196,14 @@ class MissionExecutor:
         artifacts: list[MissionArtifact] = []
         
         plan = self._require_plan(record)
-        remaining_steps = {step.id for step in plan.steps}
-        
+        remaining_steps = {
+            step.id for step in plan.steps if step.status not in ("completed", "skipped")
+        }
+
+        if not remaining_steps:
+            logging.info(f"Mission {record.objective.id} has no remaining steps. Returning early.")
+            return await self.finalize_distributed_execution(record, context)
+
         while remaining_steps:
             active_plan = self._require_plan(record)
             template_by_capability = self._template_by_capability(record)
@@ -1188,7 +1230,9 @@ class MissionExecutor:
             
             batch_results = await asyncio.gather(
                 *[
-                    self._execute_step(record, step, template_by_capability[step.capability], context)
+                    self._wrapped_execute_step(
+                        record, step, template_by_capability[step.capability], context
+                    )
                     for step in batch
                 ],
                 return_exceptions=True,

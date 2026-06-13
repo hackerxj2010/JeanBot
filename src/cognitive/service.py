@@ -4,7 +4,7 @@ import json
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .adapters import (
     DeterministicRuntimeService,
@@ -17,6 +17,7 @@ from .adapters import (
     StaticPolicyService,
     ensure_directory,
     utc_json,
+    utc_now_iso,
 )
 from .executor import (
     ActiveExecutionState,
@@ -57,7 +58,11 @@ class MissionExecutorService:
     failure_policy: dict[str, int] = field(default_factory=dict)
     mode: str = "local"
 
-    def build_bundle(self, mission_payload: dict[str, Any]) -> MissionExecutionBundle:
+    def build_bundle(
+        self,
+        mission_payload: dict[str, Any],
+        step_callback: Callable[[str, str, dict[str, Any]], Any] | None = None,
+    ) -> MissionExecutionBundle:
         workspace_id = mission_payload.get("workspace_id") or mission_payload.get("workspaceId")
         if not workspace_id:
             raise ValueError("mission payload requires workspace_id")
@@ -112,6 +117,7 @@ class MissionExecutorService:
             sub_agent_service=subagent_service,
             file_service=file_service,
             policy_service=policy_service,
+            on_step_update=step_callback,
         )
         return MissionExecutionBundle(
             record=record,
@@ -125,18 +131,60 @@ class MissionExecutorService:
             policy_service=policy_service,
         )
 
-    async def execute_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
-        bundle = self.build_bundle(mission_payload)
+    async def execute_payload(
+        self,
+        mission_payload: dict[str, Any],
+        step_callback: Callable[[str, str, dict[str, Any]], Any] | None = None,
+    ) -> MissionRunResult:
+        bundle = self.build_bundle(mission_payload, step_callback=step_callback)
         result = await bundle.executor.execute(bundle.record, bundle.context)
         self._persist_run_summary(bundle, result)
         return result
 
-    async def finalize_distributed_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
-        bundle = self.build_bundle(mission_payload)
+    async def finalize_distributed_payload(
+        self,
+        mission_payload: dict[str, Any],
+        step_callback: Callable[[str, str, dict[str, Any]], Any] | None = None,
+    ) -> MissionRunResult:
+        bundle = self.build_bundle(mission_payload, step_callback=step_callback)
         bundle.record.active_execution = self._build_active_execution(mission_payload)
         result = await bundle.executor.finalize_distributed_execution(bundle.record, bundle.context)
         self._persist_run_summary(bundle, result)
         return result
+
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any]:
+        mission_dir = self._mission_dir(mission_id)
+        payload_path = mission_dir / "mission-payload.json"
+        run_path = mission_dir / "mission-run.json"
+
+        if not payload_path.exists():
+            raise ValueError(f"Mission payload not found for {mission_id}")
+
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+
+        # Merge with latest run state if available
+        if run_path.exists():
+            run_data = json.loads(run_path.read_text(encoding="utf-8"))
+            result = run_data.get("result", {})
+            payload["active_execution"] = {
+                "started_at": result.get("started_at", utc_now_iso()),
+                "outputs": result.get("outputs", {}),
+                "memory_updates": result.get("memory_updates", []),
+                "step_reports": result.get("step_reports", []),
+                "artifacts": result.get("artifacts", []),
+            }
+            # Update step statuses from reports
+            step_reports = result.get("step_reports", [])
+            report_map = {r["step_id"]: r for r in step_reports}
+            for step in payload.get("steps", []):
+                if step["id"] in report_map:
+                    diag = report_map[step["id"]].get("diagnostics")
+                    if diag and diag.get("failure_class") == "none":
+                        step["status"] = "completed"
+                    else:
+                        step["status"] = "failed"
+
+        return payload
 
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
