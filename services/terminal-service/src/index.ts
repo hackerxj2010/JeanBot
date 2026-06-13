@@ -94,7 +94,17 @@ export class TerminalService {
   private resolveCwd(cwd: string) {
     const resolved = path.resolve(cwd);
     const allowedRoot = this.workspaceRoot();
-    if (!resolved.startsWith(allowedRoot) && !resolved.startsWith(path.resolve("."))) {
+    const currentDir = path.resolve(".");
+
+    const ensureTrailingSep = (p: string) => (p.endsWith(path.sep) ? p : `${p}${path.sep}`);
+    const allowedRootWithSep = ensureTrailingSep(allowedRoot);
+    const currentDirWithSep = ensureTrailingSep(currentDir);
+    const resolvedWithSep = ensureTrailingSep(resolved);
+
+    const isWithinAllowedRoot = resolvedWithSep.startsWith(allowedRootWithSep);
+    const isWithinCurrentDir = resolvedWithSep.startsWith(currentDirWithSep);
+
+    if (!isWithinAllowedRoot && !isWithinCurrentDir) {
       throw new Error(`Terminal cwd "${resolved}" is outside the allowed workspace root.`);
     }
 
