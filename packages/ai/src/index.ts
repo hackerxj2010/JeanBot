@@ -12,38 +12,67 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+// biome-ignore lint/suspicious/noExplicitAny: crypto.hash is available in Node 22 but might be missing from types
+const HAS_CRYPTO_HASH = typeof (crypto as any).hash === "function";
+
+const contentHashFor = (value: string) => {
+  const normalized = normalizeText(value);
+  if (HAS_CRYPTO_HASH) {
+    return (crypto as any).hash("sha256", normalized, "hex");
+  }
+  return crypto.createHash("sha256").update(normalized).digest("hex");
+};
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
+  const input = `${seed}:${index}`;
+  let digest: Buffer | Uint8Array;
+  if (HAS_CRYPTO_HASH) {
+    digest = (crypto as any).hash("sha256", input);
+  } else {
+    digest = crypto.createHash("sha256").update(input).digest();
+  }
+
+  const int = ((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) >>> 0;
   return int / 0xffffffff;
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index += 1) {
     const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+    values[index] = Math.round(centered * 1e8) / 1e8;
+  }
   return normalizeVector(values);
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const len = values.length;
+  if (len === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  let sum = 0;
+  for (let index = 0; index < len; index += 1) {
+    const value = values[index];
+    sum += value * value;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sum);
+  const result = new Array(len);
+  if (magnitude === 0) {
+    for (let index = 0; index < len; index += 1) {
+      result[index] = 0;
+    }
+    return result;
+  }
+
+  for (let index = 0; index < len; index += 1) {
+    result[index] = Math.round((values[index] / magnitude) * 1e8) / 1e8;
+  }
+
+  return result;
 };
 
 const toEmbeddingVectorRecord = (

@@ -203,7 +203,14 @@ export const assertInternalRequest = (
   token = loadPlatformConfig().internalServiceToken
 ) => {
   const internalToken = headers["x-jeanbot-internal-token"];
-  if (!internalToken || internalToken !== token) {
+  if (!internalToken || typeof internalToken !== "string") {
+    throw new Error("Unauthorized internal service request.");
+  }
+
+  const buf1 = Buffer.from(internalToken);
+  const buf2 = Buffer.from(token);
+
+  if (buf1.length !== buf2.length || !crypto.timingSafeEqual(buf1, buf2)) {
     throw new Error("Unauthorized internal service request.");
   }
 };

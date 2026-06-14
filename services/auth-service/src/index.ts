@@ -350,7 +350,11 @@ export class AuthService {
       .createHmac("sha256", this.config.internalServiceToken)
       .update(body)
       .digest("hex");
-    if (signature !== expectedSignature) {
+
+    const buf1 = Buffer.from(signature);
+    const buf2 = Buffer.from(expectedSignature);
+
+    if (buf1.length !== buf2.length || !crypto.timingSafeEqual(buf1, buf2)) {
       throw new Error("OAuth state signature mismatch.");
     }
 

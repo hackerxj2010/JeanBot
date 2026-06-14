@@ -138,6 +138,24 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    async def get_mission_payload(self, mission_id: str) -> dict[str, Any]:
+        mission_dir = self._mission_dir(mission_id)
+        payload_path = mission_dir / "mission-payload.json"
+        if not payload_path.exists():
+            raise ValueError(f"Mission payload not found for mission {mission_id}")
+
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+
+        # Merge with latest state if available
+        bundle = self.build_bundle(payload)
+        state = await bundle.file_service.load_mission_state(mission_id)
+        if state:
+            payload["decision_log"] = state.get("decision_log", payload.get("decision_log", []))
+            payload["replan_history"] = state.get("replan_history", payload.get("replan_history", []))
+            payload["plan_version"] = state.get("plan_version", payload.get("plan_version", 1))
+
+        return payload
+
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
 
