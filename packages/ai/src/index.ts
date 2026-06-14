@@ -10,26 +10,37 @@ const OPENAI_BATCH_SIZE = 32;
 const MAX_CONCURRENCY = 3;
 const MAX_RETRIES = 2;
 
+// biome-ignore lint/suspicious/noExplicitAny: crypto.hash is available in Node 22 but missing in types
+const HAS_CRYPTO_HASH = typeof (crypto as any).hash === "function";
+
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+const contentHashFor = (value: string) => {
+  if (HAS_CRYPTO_HASH) {
+    // biome-ignore lint/suspicious/noExplicitAny: one-shot hashing is faster in Node 22
+    return (crypto as any).hash("sha256", value, "hex");
+  }
+  return crypto.createHash("sha256").update(value).digest("hex");
+};
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
+  let digest: Buffer;
+  if (HAS_CRYPTO_HASH) {
+    // biome-ignore lint/suspicious/noExplicitAny: Using one-shot hash for speed in hot loops
+    digest = (crypto as any).hash("sha256", `${seed}:${index}`, "buffer");
+  } else {
+    digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  }
+  const int = (digest[0] << 24 | digest[1] << 16 | digest[2] << 8 | digest[3]) >>> 0;
   return int / 0xffffffff;
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
-  const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  const hash = contentHashFor(text);
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index++) {
+    values[index] = seededUnitValue(hash, index) * 2 - 1;
+  }
   return normalizeVector(values);
 };
 
@@ -38,21 +49,30 @@ const normalizeVector = (values: number[]) => {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+  let sumSquared = 0;
+  for (let i = 0; i < values.length; i++) {
+    sumSquared += values[i] * values[i];
+  }
+  const magnitude = Math.sqrt(sumSquared);
   if (magnitude === 0) {
     return values.map(() => 0);
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const result = new Array(values.length);
+  for (let i = 0; i < values.length; i++) {
+    result[i] = Math.round((values[i] / magnitude) * 1e8) / 1e8;
+  }
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
   text: string,
   values: number[],
   provider: EmbeddingProvider,
-  model: string
+  model: string,
+  skipNormalize = false
 ): EmbeddingVectorRecord => ({
-  values: normalizeVector(values),
+  values: skipNormalize ? values : normalizeVector(values),
   dimensions: values.length,
   provider,
   model,
@@ -194,7 +214,7 @@ export const generateEmbeddings = async (
 
   if (!useLive) {
     return normalizedInputs.map((input) =>
-      toEmbeddingVectorRecord(input, syntheticVector(input), provider, selection.model)
+      toEmbeddingVectorRecord(input, syntheticVector(input), provider, selection.model, true)
     );
   }
 
@@ -206,7 +226,7 @@ export const generateEmbeddings = async (
   return batchedVectors
     .flat()
     .map((values, index) =>
-      toEmbeddingVectorRecord(normalizedInputs[index], values, provider, selection.model)
+      toEmbeddingVectorRecord(normalizedInputs[index], values, provider, selection.model, false)
     );
 };
 
@@ -241,5 +261,5 @@ export const cosineSimilarity = (left: number[] | undefined, right: number[] | u
   return dot / (Math.sqrt(leftMagnitude) * Math.sqrt(rightMagnitude));
 };
 
-export const normalizeEmbeddingText = normalizeText;
-export const embeddingContentHash = contentHashFor;
+export const normalizeEmbeddingText = (value: string) => normalizeText(value);
+export const embeddingContentHash = (value: string) => contentHashFor(normalizeText(value));
