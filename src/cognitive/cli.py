@@ -65,6 +65,7 @@ async def run_shell(args: argparse.Namespace):
                 print("Commands:")
                 print("  help              Show this help")
                 print("  history           Show command history")
+                print("  resume <id>       Resume a previously interrupted mission")
                 print("  exit | quit       Exit shell")
                 print("  <objective>       Plan and execute a mission")
                 print("  refine <feedback> Refine the last mission result with feedback")
@@ -75,7 +76,17 @@ async def run_shell(args: argparse.Namespace):
                     print(f"  {i:3}  {cmd}")
                 continue
 
-            if line.lower().startswith("refine "):
+            if line.lower().startswith("resume "):
+                target_id = line[7:].strip()
+                try:
+                    payload = await service.get_mission_payload(target_id)
+                    title = payload["title"]
+                    mission_id = target_id
+                    print(f"Resuming mission: {mission_id} ({title})")
+                except Exception as e:
+                    print(f"Failed to resume mission: {e}")
+                    continue
+            elif line.lower().startswith("refine "):
                 if not last_result:
                     print("Nothing to refine. Run a mission first.")
                     continue
@@ -85,17 +96,23 @@ async def run_shell(args: argparse.Namespace):
                     f"Previous summary: {last_result.verification_summary}"
                 )
                 title = f"Refinement: {feedback[:30]}..."
+                payload = {
+                    "mission_id": mission_id,
+                    "workspace_id": args.workspace_id,
+                    "title": title,
+                    "objective": objective,
+                    "mode": args.mode,
+                }
             else:
                 objective = line
                 title = f"Mission: {line[:30]}..."
-
-            payload = {
-                "mission_id": mission_id,
-                "workspace_id": args.workspace_id,
-                "title": title,
-                "objective": objective,
-                "mode": args.mode,
-            }
+                payload = {
+                    "mission_id": mission_id,
+                    "workspace_id": args.workspace_id,
+                    "title": title,
+                    "objective": objective,
+                    "mode": args.mode,
+                }
 
             print(f"Executing: {title}")
             last_result = await service.execute_payload(payload)
