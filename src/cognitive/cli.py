@@ -36,81 +36,167 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def run_shell(args: argparse.Namespace):
-    try:
-        import readline  # Enable history and line editing
-    except ImportError:
-        pass
+class InteractiveShell:
+    def __init__(self, args: argparse.Namespace):
+        self.args = args
+        self.service = MissionExecutorService(workspace_root=args.workspace_root, mode=args.mode)
+        self.last_result = None
+        self.mission_id = f"shell-{uuid.uuid4().hex[:8]}"
+        self.history: list[str] = []
 
-    service = MissionExecutorService(workspace_root=args.workspace_root, mode=args.mode)
-    print(f"JeanBot interactive shell ({args.mode} mode)")
-    print(f"Workspace: {args.workspace_root} ({args.workspace_id})")
-    print("Type 'exit' or 'quit' to end session. Type 'help' for commands.")
-
-    last_result = None
-    mission_id = f"shell-{uuid.uuid4().hex[:8]}"
-    history: list[str] = []
-
-    while True:
+    async def run(self):
         try:
-            line = input("\njeanbot> ").strip()
-            if not line:
-                continue
-            if line.lower() in ("exit", "quit"):
-                break
+            import readline  # Enable history and line editing
+        except ImportError:
+            pass
 
-            history.append(line)
+        print(f"JeanBot interactive shell ({self.args.mode} mode)")
+        print(f"Workspace: {self.args.workspace_root} ({self.args.workspace_id})")
+        print("Type 'exit' or 'quit' to end session. Type 'help' for commands.")
 
-            if line.lower() == "help":
-                print("Commands:")
-                print("  help              Show this help")
-                print("  history           Show command history")
-                print("  exit | quit       Exit shell")
-                print("  <objective>       Plan and execute a mission")
-                print("  refine <feedback> Refine the last mission result with feedback")
-                continue
-
-            if line.lower() == "history":
-                for i, cmd in enumerate(history, 1):
-                    print(f"  {i:3}  {cmd}")
-                continue
-
-            if line.lower().startswith("refine "):
-                if not last_result:
-                    print("Nothing to refine. Run a mission first.")
+        while True:
+            try:
+                line = input("\njeanbot> ").strip()
+                if not line:
                     continue
-                feedback = line[7:].strip()
-                objective = (
-                    f"Refine previous mission results based on: {feedback}\n"
-                    f"Previous summary: {last_result.verification_summary}"
-                )
-                title = f"Refinement: {feedback[:30]}..."
-            else:
-                objective = line
-                title = f"Mission: {line[:30]}..."
+                if line.lower() in ("exit", "quit"):
+                    break
 
-            payload = {
-                "mission_id": mission_id,
-                "workspace_id": args.workspace_id,
-                "title": title,
-                "objective": objective,
-                "mode": args.mode,
-            }
+                self.history.append(line)
+                await self.handle_command(line)
 
-            print(f"Executing: {title}")
-            last_result = await service.execute_payload(payload)
+            except KeyboardInterrupt:
+                print("\nInterrupt received, type 'exit' to quit.")
+            except Exception as e:
+                print(f"\nError: {e}")
 
-            print(f"\nStatus: {last_result.status}")
-            print(f"Summary: {last_result.verification_summary}")
-            if last_result.artifacts:
-                print(f"Artifacts: {len(last_result.artifacts)}")
-                for artifact in last_result.artifacts:
-                    print(f"  - {artifact.title}: {artifact.path}")
+    async def handle_command(self, line: str):
+        if line.lower() == "help":
+            self.show_help()
+        elif line.lower() == "history":
+            self.show_history()
+        elif line.lower() == "status":
+            self.show_status()
+        elif line.lower().startswith("resume "):
+            await self.resume_mission(line[7:].strip())
+        elif line.lower().startswith("view "):
+            self.view_artifact(line[5:].strip())
+        elif line.lower().startswith("refine "):
+            await self.refine_mission(line[7:].strip())
+        else:
+            await self.execute_mission(line)
 
-        except KeyboardInterrupt:
-            print("\nInterrupt received, type 'exit' to quit.")
+    def show_help(self):
+        print("Commands:")
+        print("  help               Show this help")
+        print("  history            Show command history")
+        print("  status             Show status of current/last mission")
+        print("  resume <id>        Resume a mission by ID")
+        print("  view <path|id>     View artifact or workspace file content")
+        print("  exit | quit        Exit shell")
+        print("  <objective>        Plan and execute a mission")
+        print("  refine <feedback>  Refine the last mission result with feedback")
+
+    def show_history(self):
+        for i, cmd in enumerate(self.history, 1):
+            print(f"  {i:3}  {cmd}")
+
+    def show_status(self):
+        if not self.last_result:
+            print("No active mission. Last mission ID:", self.mission_id)
+            return
+
+        res = self.last_result
+        print(f"Current Mission ID: {res.mission_id}")
+        print(f"Status: {res.status}")
+        print(f"Steps: {len(res.step_reports)}")
+        print(f"Artifacts: {len(res.artifacts)}")
+        print(f"Verification: {res.verification_summary}")
+
+    async def resume_mission(self, mission_id: str):
+        print(f"Resuming mission: {mission_id}")
+        try:
+            payload = self.service.get_mission_payload(mission_id)
+            self.mission_id = mission_id
+            self.last_result = await self.service.execute_payload(payload)
+            self.show_result(self.last_result)
         except Exception as e:
-            print(f"\nError: {e}")
+            print(f"Failed to resume mission {mission_id}: {e}")
+
+    def view_artifact(self, target: str):
+        path = Path(target)
+        if not path.is_absolute():
+            # Try finding in artifacts of last result
+            if self.last_result:
+                for art in self.last_result.artifacts:
+                    if target == art.id or target == art.title or target == Path(art.path).name:
+                        path = Path(art.path)
+                        break
+
+            if not path.exists():
+                path = Path(self.args.workspace_root) / target
+
+        if not path.exists():
+            print(f"File not found: {target}")
+            return
+
+        print(f"--- Content of {path} ---")
+        try:
+            # Check for binary
+            with open(path, "rb") as f:
+                chunk = f.read(8000)
+                if b"\0" in chunk:
+                    print("[Binary file, cannot display content]")
+                    return
+
+            print(path.read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"Error reading file: {e}")
+        print("--- End of Content ---")
+
+    async def execute_mission(self, objective: str):
+        title = f"Mission: {objective[:30]}..."
+        payload = {
+            "mission_id": self.mission_id,
+            "workspace_id": self.args.workspace_id,
+            "title": title,
+            "objective": objective,
+            "mode": self.args.mode,
+        }
+
+        print(f"Executing: {title}")
+        self.last_result = await self.service.execute_payload(payload)
+        self.show_result(self.last_result)
+
+    async def refine_mission(self, feedback: str):
+        if not self.last_result:
+            print("Nothing to refine. Run a mission first.")
+            return
+
+        objective = (
+            f"Refine previous mission results based on: {feedback}\n"
+            f"Previous summary: {self.last_result.verification_summary}"
+        )
+        title = f"Refinement: {feedback[:30]}..."
+        payload = {
+            "mission_id": self.mission_id,
+            "workspace_id": self.args.workspace_id,
+            "title": title,
+            "objective": objective,
+            "mode": self.args.mode,
+        }
+
+        print(f"Executing: {title}")
+        self.last_result = await self.service.execute_payload(payload)
+        self.show_result(self.last_result)
+
+    def show_result(self, result):
+        print(f"\nStatus: {result.status}")
+        print(f"Summary: {result.verification_summary}")
+        if result.artifacts:
+            print(f"Artifacts: {len(result.artifacts)}")
+            for artifact in result.artifacts:
+                print(f"  - {artifact.title}: {artifact.path}")
 
 
 async def run_command(args: argparse.Namespace) -> dict:
@@ -120,7 +206,8 @@ async def run_command(args: argparse.Namespace) -> dict:
         return {"command": "write-template", "output": str(Path(path))}
 
     if args.command == "shell":
-        await run_shell(args)
+        shell = InteractiveShell(args)
+        await shell.run()
         return {"command": "shell", "status": "exited"}
 
     service = MissionExecutorService(workspace_root=args.workspace_root)
