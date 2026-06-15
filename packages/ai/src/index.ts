@@ -12,38 +12,65 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+// biome-ignore lint/suspicious/noExplicitAny: crypto.hash is available in Node 22 but missing from types
+const HAS_CRYPTO_HASH = typeof (crypto as any).hash === "function";
+
+const contentHashFor = (value: string) => {
+  const normalized = normalizeText(value);
+  if (HAS_CRYPTO_HASH) {
+    // biome-ignore lint/suspicious/noExplicitAny: crypto.hash is available in Node 22 but missing from types
+    return (crypto as any).hash("sha256", normalized, "hex");
+  }
+  return crypto.createHash("sha256").update(normalized).digest("hex");
+};
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
+  const input = `${seed}:${index}`;
+  let digest: Buffer | Uint8Array;
+  if (HAS_CRYPTO_HASH) {
+    // biome-ignore lint/suspicious/noExplicitAny: crypto.hash is available in Node 22 but missing from types
+    digest = (crypto as any).hash("sha256", input);
+  } else {
+    digest = crypto.createHash("sha256").update(input).digest();
+  }
+  const int = ((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) >>> 0;
   return int / 0xffffffff;
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index++) {
     const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+    // Faster mathematical equivalent to .toFixed(8)
+    values[index] = Math.round(centered * 1e8) / 1e8;
+  }
   return normalizeVector(values);
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const len = values.length;
+  if (len === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+  let sumSq = 0;
+  for (let i = 0; i < len; i++) {
+    const v = values[i];
+    sumSq += v * v;
+  }
+  const magnitude = Math.sqrt(sumSq);
   if (magnitude === 0) {
-    return values.map(() => 0);
+    return new Array(len).fill(0);
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const result = new Array(len);
+  for (let i = 0; i < len; i++) {
+    // Faster mathematical equivalent to .toFixed(8)
+    result[i] = Math.round((values[i] / magnitude) * 1e8) / 1e8;
+  }
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
