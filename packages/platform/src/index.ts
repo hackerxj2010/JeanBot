@@ -198,12 +198,40 @@ export const buildInternalHeaders = (
   };
 };
 
+/**
+ * Compares two strings in constant time to prevent timing attacks.
+ * It hashes both inputs with SHA-256 to ensure equal length before comparison.
+ */
+export const safeCompare = (a: string | undefined, b: string | undefined) => {
+  if (a === undefined || b === undefined) {
+    return false;
+  }
+
+  const aHash =
+    // biome-ignore lint/suspicious/noExplicitAny: crypto.hash is available in Node 22 but missing in types
+    typeof (crypto as any).hash === "function"
+      ? // biome-ignore lint/suspicious/noExplicitAny: crypto.hash is available in Node 22 but missing in types
+        Buffer.from((crypto as any).hash("sha256", a))
+      : crypto.createHash("sha256").update(a).digest();
+
+  const bHash =
+    // biome-ignore lint/suspicious/noExplicitAny: crypto.hash is available in Node 22 but missing in types
+    typeof (crypto as any).hash === "function"
+      ? // biome-ignore lint/suspicious/noExplicitAny: crypto.hash is available in Node 22 but missing in types
+        Buffer.from((crypto as any).hash("sha256", b))
+      : crypto.createHash("sha256").update(b).digest();
+
+  return crypto.timingSafeEqual(aHash, bHash);
+};
+
 export const assertInternalRequest = (
   headers: Record<string, string | string[] | undefined>,
   token = loadPlatformConfig().internalServiceToken
 ) => {
   const internalToken = headers["x-jeanbot-internal-token"];
-  if (!internalToken || internalToken !== token) {
+  const tokenToVerify = Array.isArray(internalToken) ? internalToken[0] : internalToken;
+
+  if (!safeCompare(tokenToVerify, token)) {
     throw new Error("Unauthorized internal service request.");
   }
 };
