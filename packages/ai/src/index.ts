@@ -10,54 +10,84 @@ const OPENAI_BATCH_SIZE = 32;
 const MAX_CONCURRENCY = 3;
 const MAX_RETRIES = 2;
 
+// biome-ignore lint/suspicious/noExplicitAny: crypto.hash is Node 22+
+const HAS_CRYPTO_HASH = typeof (crypto as any).hash === "function";
+
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+const contentHashFor = (value: string, skipNormalize = false) => {
+  const normalized = skipNormalize ? value : normalizeText(value);
+  if (HAS_CRYPTO_HASH) {
+    // biome-ignore lint/suspicious/noExplicitAny: crypto.hash is Node 22+
+    return (crypto as any).hash("sha256", normalized, "hex");
+  }
+  return crypto.createHash("sha256").update(normalized).digest("hex");
+};
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
+  const input = `${seed}:${index}`;
+  let digest: Buffer | Uint8Array;
+  if (HAS_CRYPTO_HASH) {
+    // biome-ignore lint/suspicious/noExplicitAny: crypto.hash is Node 22+
+    digest = (crypto as any).hash("sha256", input);
+  } else {
+    digest = crypto.createHash("sha256").update(input).digest();
+  }
+  const int = ((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) >>> 0;
   return int / 0xffffffff;
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
+  const hash = contentHashFor(normalized, true);
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index++) {
     const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+    values[index] = Math.round(centered * 1e8) / 1e8;
+  }
   return normalizeVector(values);
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const length = values.length;
+  if (length === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+  let sum = 0;
+  for (let i = 0; i < length; i++) {
+    const v = values[i] ?? 0;
+    sum += v * v;
+  }
+  const magnitude = Math.sqrt(sum);
+
   if (magnitude === 0) {
-    return values.map(() => 0);
+    const result = new Array(length);
+    for (let i = 0; i < length; i++) result[i] = 0;
+    return result;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const result = new Array(length);
+  for (let i = 0; i < length; i++) {
+    const v = values[i] ?? 0;
+    result[i] = Math.round((v / magnitude) * 1e8) / 1e8;
+  }
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
   text: string,
   values: number[],
   provider: EmbeddingProvider,
-  model: string
+  model: string,
+  options: { skipNormalizeVector?: boolean; skipNormalizeText?: boolean } = {}
 ): EmbeddingVectorRecord => ({
-  values: normalizeVector(values),
+  values: options.skipNormalizeVector ? values : normalizeVector(values),
   dimensions: values.length,
   provider,
   model,
   generatedAt: new Date().toISOString(),
-  contentHash: contentHashFor(text)
+  contentHash: contentHashFor(text, options.skipNormalizeText)
 });
 
 const sleep = (timeMs: number) =>
@@ -194,7 +224,10 @@ export const generateEmbeddings = async (
 
   if (!useLive) {
     return normalizedInputs.map((input) =>
-      toEmbeddingVectorRecord(input, syntheticVector(input), provider, selection.model)
+      toEmbeddingVectorRecord(input, syntheticVector(input), provider, selection.model, {
+        skipNormalizeVector: true,
+        skipNormalizeText: true
+      })
     );
   }
 
