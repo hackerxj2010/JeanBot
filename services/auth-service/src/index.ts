@@ -12,7 +12,8 @@ import {
   authContextFromHeaders,
   createApiKeyValue,
   hashApiKey,
-  loadPlatformConfig
+  loadPlatformConfig,
+  safeCompare
 } from "@jeanbot/platform";
 import { encryptSecret } from "@jeanbot/security";
 import { captureException, initTelemetry, metrics, recordCounter, recordDuration } from "@jeanbot/telemetry";
@@ -350,7 +351,7 @@ export class AuthService {
       .createHmac("sha256", this.config.internalServiceToken)
       .update(body)
       .digest("hex");
-    if (signature !== expectedSignature) {
+    if (!safeCompare(signature, expectedSignature)) {
       throw new Error("OAuth state signature mismatch.");
     }
 
