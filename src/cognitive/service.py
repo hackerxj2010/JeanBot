@@ -138,6 +138,23 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any]:
+        mission_dir = self._mission_dir(mission_id)
+        payload_path = mission_dir / "mission-payload.json"
+        if not payload_path.exists():
+            raise ValueError(f"Mission payload not found for ID: {mission_id}")
+
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+
+        # Try to load existing run result to populate active_execution
+        run_path = mission_dir / "mission-run.json"
+        if run_path.exists():
+            run_data = json.loads(run_path.read_text(encoding="utf-8"))
+            if "result" in run_data:
+                payload["active_execution"] = run_data["result"]
+
+        return payload
+
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
 
@@ -247,10 +264,10 @@ class MissionExecutorService:
             },
         ]
 
-    def _build_active_execution(self, mission_payload: dict[str, Any]) -> ActiveExecutionState:
+    def _build_active_execution(self, mission_payload: dict[str, Any]) -> ActiveExecutionState | None:
         active = mission_payload.get("active_execution", mission_payload.get("activeExecution"))
         if not active:
-            raise ValueError("distributed payload requires active_execution")
+            return None
         reports = [
             StepExecutionRecord(
                 step_id=item["step_id"],
