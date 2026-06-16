@@ -198,12 +198,33 @@ export const buildInternalHeaders = (
   };
 };
 
+/**
+ * Constant-time string comparison using SHA-256 to prevent both
+ * value and length-based timing leaks.
+ */
+export const safeCompare = (a: string, b: string): boolean => {
+  // biome-ignore lint/suspicious/noExplicitAny: crypto.hash is Node 22.7+
+  if (typeof (crypto as any).hash === "function") {
+    // biome-ignore lint/suspicious/noExplicitAny:
+    const hashA = (crypto as any).hash("sha256", a);
+    // biome-ignore lint/suspicious/noExplicitAny:
+    const hashB = (crypto as any).hash("sha256", b);
+    return crypto.timingSafeEqual(Buffer.from(hashA), Buffer.from(hashB));
+  }
+
+  const hashA = crypto.createHash("sha256").update(a).digest();
+  const hashB = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+};
+
 export const assertInternalRequest = (
   headers: Record<string, string | string[] | undefined>,
   token = loadPlatformConfig().internalServiceToken
 ) => {
-  const internalToken = headers["x-jeanbot-internal-token"];
-  if (!internalToken || internalToken !== token) {
+  const header = headers["x-jeanbot-internal-token"];
+  const internalToken = Array.isArray(header) ? header[0] : header;
+
+  if (!internalToken || !safeCompare(internalToken, token)) {
     throw new Error("Unauthorized internal service request.");
   }
 };
