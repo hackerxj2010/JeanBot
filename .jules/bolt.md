@@ -1,0 +1,3 @@
+## 2026-06-16 - [Node 22 crypto.hash optimization]
+**Learning:** Node 22's one-shot `crypto.hash` API defaults to returning a hex string. Requesting a `Buffer` explicitly with `'buffer'` as the third argument is necessary for bitwise operations on the result. Also, `crypto.hash` provides a significant performance boost (~2.5x in this case) over `crypto.createHash` state machines in hot loops.
+**Action:** Use `crypto.hash(alg, data, 'buffer')` for byte-level processing and `crypto.hash(alg, data, 'hex')` for string outputs in Node 22+ environments. Always cache the feature detection check for `crypto.hash` to avoid repeated `typeof` checks in performance-critical paths.
