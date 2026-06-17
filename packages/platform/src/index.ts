@@ -149,7 +149,13 @@ const loadEnvFilesOnce = () => {
 
 loadEnvFilesOnce();
 
+let cachedConfig: JeanbotPlatformConfig | undefined;
+
 export const loadPlatformConfig = (): JeanbotPlatformConfig => {
+  if (cachedConfig) {
+    return cachedConfig;
+  }
+
   const serviceUrls = Object.keys(servicePortByName).reduce<Record<ServiceName, string>>(
     (accumulator, service) => {
       const typedService = service as ServiceName;
@@ -161,7 +167,7 @@ export const loadPlatformConfig = (): JeanbotPlatformConfig => {
     {} as Record<ServiceName, string>
   );
 
-  return {
+  cachedConfig = {
     nodeEnv: process.env.NODE_ENV ?? "development",
     persistenceMode: process.env.JEANBOT_PERSISTENCE_MODE === "postgres" ? "postgres" : "local",
     queueMode: process.env.JEANBOT_QUEUE_MODE === "redis" ? "redis" : "local",
@@ -186,6 +192,13 @@ export const loadPlatformConfig = (): JeanbotPlatformConfig => {
     integrationEncryptionKey:
       process.env.JEANBOT_INTEGRATION_ENCRYPTION_KEY ?? "jeanbot-dev-encryption-key"
   };
+
+  return cachedConfig;
+};
+
+/** @internal - For testing purposes only */
+export const resetPlatformConfig = () => {
+  cachedConfig = undefined;
 };
 
 export const buildInternalHeaders = (
