@@ -1148,7 +1148,8 @@ class MissionExecutor:
         # Attempt to recover existing state if available
         existing_state = await self.file_service.load_mission_state(record.objective.id)
         if existing_state:
-            print(f"Resuming mission {record.objective.id} from persisted state.")
+            import logging
+            logging.getLogger(__name__).info(f"Resuming mission {record.objective.id} from persisted state.")
             # Merging logic could be more complex, but for now we focus on basic recovery parity
             record.decision_log.extend(existing_state.get("decision_log", []))
             record.replan_history.extend(existing_state.get("replan_history", []))
@@ -1158,7 +1159,14 @@ class MissionExecutor:
         memory_updates: list[str] = []
         step_reports: list[StepExecutionRecord] = []
         artifacts: list[MissionArtifact] = []
-        
+
+        if record.active_execution:
+            started_at = record.active_execution.started_at
+            outputs = dict(record.active_execution.outputs)
+            memory_updates = list(record.active_execution.memory_updates)
+            step_reports = list(record.active_execution.step_reports)
+            artifacts = list(record.active_execution.artifacts)
+
         plan = self._require_plan(record)
         remaining_steps = {step.id for step in plan.steps}
         
