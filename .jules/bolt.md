@@ -1,0 +1,4 @@
+## 2026-06-18 - [Node 22 `crypto.hash` vs `crypto.createHash`]
+**Learning:** Node 22's one-shot `crypto.hash` is significantly faster (~4x) than the traditional `crypto.createHash` stream API in high-frequency loops like synthetic vector generation. However, it must be used with a feature check or explicit environment requirements as it was introduced in Node v21.7.0/v20.12.0. Additionally, `crypto.hash` can return a hex string directly by passing 'hex' as the third argument, or a `Uint8Array` by passing 'buffer'.
+
+**Action:** When optimizing performance-critical hashing in Node.js, favor the one-shot `crypto.hash` API but ensure safety by caching a feature check or ensuring minimum Node version compliance. In TypeScript, a type cast or custom type definition might be needed until standard types catch up.
