@@ -131,6 +131,10 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    async def plan_payload(self, mission_payload: dict[str, Any]) -> MissionRecord:
+        bundle = self.build_bundle(mission_payload)
+        return bundle.record
+
     async def finalize_distributed_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
         bundle = self.build_bundle(mission_payload)
         bundle.record.active_execution = self._build_active_execution(mission_payload)
@@ -140,6 +144,23 @@ class MissionExecutorService:
 
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
+
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any]:
+        mission_dir = self._mission_dir(mission_id)
+        payload_path = mission_dir / "mission-payload.json"
+        run_path = mission_dir / "mission-run.json"
+
+        if not payload_path.exists():
+            raise FileNotFoundError(f"Mission payload not found for {mission_id}")
+
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+
+        if run_path.exists():
+            run_data = json.loads(run_path.read_text(encoding="utf-8"))
+            if "result" in run_data:
+                payload["active_execution"] = run_data["result"]
+
+        return payload
 
     def write_payload_template(self, path: str) -> str:
         payload = {

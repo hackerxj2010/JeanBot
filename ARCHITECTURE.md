@@ -22,6 +22,7 @@
 - Internal services talk over signed HTTP headers when `JEANBOT_SERVICE_MODE=http`
 - Local mode bypasses network calls for smoke tests and fast development
 - Redis/BullMQ is used for asynchronous planning and execution jobs
+- Python interactive shell enables multi-turn mission steering, artifact inspection, and stateful resumption
 
 ## Request data flow
 
