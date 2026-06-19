@@ -138,6 +138,68 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any]:
+        mission_dir = self._mission_dir(mission_id)
+        payload = json.loads((mission_dir / "mission-payload.json").read_text(encoding="utf-8"))
+        run_path = mission_dir / "mission-run.json"
+        if run_path.exists():
+            run_summary = json.loads(run_path.read_text(encoding="utf-8"))
+            payload["active_execution"] = run_summary.get("result")
+        return payload
+
+    def plan_payload(self, mission_payload: dict[str, Any]) -> MissionRecord:
+        bundle = self.build_bundle(mission_payload)
+        return bundle.record
+
+    def reconstruct_run_result(self, mission_id: str) -> MissionRunResult | None:
+        mission_dir = self._mission_dir(mission_id)
+        run_path = mission_dir / "mission-run.json"
+        if not run_path.exists():
+            return None
+        run_summary = json.loads(run_path.read_text(encoding="utf-8"))
+        active = run_summary.get("result")
+        if not active:
+            return None
+
+        artifacts = [
+            MissionArtifact(
+                id=a["id"],
+                kind=a["kind"],
+                title=a["title"],
+                path=a["path"],
+                created_at=a["created_at"],
+                metadata=a.get("metadata", {}),
+            )
+            for a in active.get("artifacts", [])
+        ]
+
+        reports = [
+            StepExecutionRecord(
+                step_id=r["step_id"],
+                started_at=r["started_at"],
+                attempts=r["attempts"],
+                summary=r["summary"],
+                diagnostics=self._build_diagnostics(r["diagnostics"]) if r.get("diagnostics") else None,
+            )
+            for r in active.get("step_reports", [])
+        ]
+
+        return MissionRunResult(
+            mission_id=active["mission_id"],
+            status=active["status"],
+            execution_mode=active["execution_mode"],
+            verification_summary=active["verification_summary"],
+            outputs=active["outputs"],
+            memory_updates=active["memory_updates"],
+            step_reports=reports,
+            artifacts=artifacts,
+            metrics=active["metrics"],
+            gaps=active["gaps"],
+            decision_log=active["decision_log"],
+            started_at=active["started_at"],
+            finished_at=active["finished_at"],
+        )
+
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
 
@@ -247,10 +309,10 @@ class MissionExecutorService:
             },
         ]
 
-    def _build_active_execution(self, mission_payload: dict[str, Any]) -> ActiveExecutionState:
+    def _build_active_execution(self, mission_payload: dict[str, Any]) -> ActiveExecutionState | None:
         active = mission_payload.get("active_execution", mission_payload.get("activeExecution"))
         if not active:
-            raise ValueError("distributed payload requires active_execution")
+            return None
         reports = [
             StepExecutionRecord(
                 step_id=item["step_id"],
