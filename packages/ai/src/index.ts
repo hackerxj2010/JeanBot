@@ -10,54 +10,100 @@ const OPENAI_BATCH_SIZE = 32;
 const MAX_CONCURRENCY = 3;
 const MAX_RETRIES = 2;
 
+/**
+ * Node 22+ has a more efficient one-shot crypto.hash API.
+ * We cast to unknown to avoid TypeScript errors for the newer API.
+ */
+const HAS_CRYPTO_HASH = typeof (crypto as unknown as Record<string, unknown>).hash === "function";
+
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+const contentHashFor = (value: string, skipNormalize = false) => {
+  const normalized = skipNormalize ? value : normalizeText(value);
+  if (HAS_CRYPTO_HASH) {
+    // In Node 22, the default encoding is 'hex' in this environment's configuration
+    // but we explicitly pass it for clarity and stability.
+    return (crypto as unknown as { hash: (alg: string, data: string, enc: string) => string }).hash(
+      "sha256",
+      normalized,
+      "hex"
+    );
+  }
+  return crypto.createHash("sha256").update(normalized).digest("hex");
+};
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
+  let digest: Uint8Array;
+  const input = `${seed}:${index}`;
+  if (HAS_CRYPTO_HASH) {
+    digest = (
+      crypto as unknown as {
+        hash: (alg: string, data: string, output: "buffer") => Uint8Array;
+      }
+    ).hash("sha256", input, "buffer");
+  } else {
+    digest = crypto.createHash("sha256").update(input).digest();
+  }
+  // Using bitwise operations to decode a stable 32-bit integer from the first 4 bytes
+  const int = ((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) >>> 0;
   return int / 0xffffffff;
 };
 
-const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
+export const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  // Pass skipNormalize=true since we already normalized above
+  const hash = contentHashFor(normalized, true);
+  const values = new Array(dimensions);
+  for (let i = 0; i < dimensions; i++) {
+    const centered = seededUnitValue(hash, i) * 2 - 1;
+    // Replacing expensive .toFixed(8) with mathematical equivalent
+    values[i] = Math.round(centered * 1e8) / 1e8;
+  }
   return normalizeVector(values);
 };
 
-const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+export const normalizeVector = (values: number[]) => {
+  const length = values.length;
+  if (length === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  let sumSq = 0;
+  for (let i = 0; i < length; i++) {
+    const val = values[i];
+    sumSq += val * val;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sumSq);
+  if (magnitude === 0) {
+    const result = new Array(length);
+    for (let i = 0; i < length; i++) {
+      result[i] = 0;
+    }
+    return result;
+  }
+
+  const result = new Array(length);
+  for (let i = 0; i < length; i++) {
+    // Replacing expensive .toFixed(8) with mathematical equivalent
+    result[i] = Math.round((values[i] / magnitude) * 1e8) / 1e8;
+  }
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
   text: string,
   values: number[],
   provider: EmbeddingProvider,
-  model: string
+  model: string,
+  skipNormalizeText = false
 ): EmbeddingVectorRecord => ({
   values: normalizeVector(values),
   dimensions: values.length,
   provider,
   model,
   generatedAt: new Date().toISOString(),
-  contentHash: contentHashFor(text)
+  contentHash: contentHashFor(text, skipNormalizeText)
 });
 
 const sleep = (timeMs: number) =>
@@ -194,7 +240,7 @@ export const generateEmbeddings = async (
 
   if (!useLive) {
     return normalizedInputs.map((input) =>
-      toEmbeddingVectorRecord(input, syntheticVector(input), provider, selection.model)
+      toEmbeddingVectorRecord(input, syntheticVector(input), provider, selection.model, true)
     );
   }
 
@@ -206,7 +252,7 @@ export const generateEmbeddings = async (
   return batchedVectors
     .flat()
     .map((values, index) =>
-      toEmbeddingVectorRecord(normalizedInputs[index], values, provider, selection.model)
+      toEmbeddingVectorRecord(normalizedInputs[index], values, provider, selection.model, true)
     );
 };
 
@@ -219,26 +265,32 @@ export const generateEmbedding = async (
 };
 
 export const cosineSimilarity = (left: number[] | undefined, right: number[] | undefined) => {
-  if (!left || !right || left.length === 0 || right.length === 0 || left.length !== right.length) {
+  if (!left || !right) {
+    return 0;
+  }
+
+  const length = left.length;
+  if (length === 0 || length !== right.length) {
     return 0;
   }
 
   let dot = 0;
-  let leftMagnitude = 0;
-  let rightMagnitude = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    const leftValue = left[index] ?? 0;
-    const rightValue = right[index] ?? 0;
+  let leftMagnitudeSq = 0;
+  let rightMagnitudeSq = 0;
+
+  for (let index = 0; index < length; index += 1) {
+    const leftValue = left[index];
+    const rightValue = right[index];
     dot += leftValue * rightValue;
-    leftMagnitude += leftValue * leftValue;
-    rightMagnitude += rightValue * rightValue;
+    leftMagnitudeSq += leftValue * leftValue;
+    rightMagnitudeSq += rightValue * rightValue;
   }
 
-  if (leftMagnitude === 0 || rightMagnitude === 0) {
+  if (leftMagnitudeSq === 0 || rightMagnitudeSq === 0) {
     return 0;
   }
 
-  return dot / (Math.sqrt(leftMagnitude) * Math.sqrt(rightMagnitude));
+  return dot / (Math.sqrt(leftMagnitudeSq) * Math.sqrt(rightMagnitudeSq));
 };
 
 export const normalizeEmbeddingText = normalizeText;
