@@ -202,8 +202,12 @@ export const assertInternalRequest = (
   headers: Record<string, string | string[] | undefined>,
   token = loadPlatformConfig().internalServiceToken
 ) => {
-  const internalToken = headers["x-jeanbot-internal-token"];
-  if (!internalToken || internalToken !== token) {
+  const internalTokenHeader = headers["x-jeanbot-internal-token"];
+  const internalToken = Array.isArray(internalTokenHeader)
+    ? internalTokenHeader[0]
+    : internalTokenHeader;
+
+  if (!internalToken || !safeCompare(internalToken, token)) {
     throw new Error("Unauthorized internal service request.");
   }
 };
@@ -233,6 +237,17 @@ export const fromServiceAuthContextHeader = (encoded?: string) => {
   }
 
   return JSON.parse(Buffer.from(encoded, "base64").toString("utf8")) as ServiceAuthContext;
+};
+
+/**
+ * Compares two strings in constant time to prevent timing attacks.
+ * It hashes both inputs with SHA-256 before comparison to prevent both
+ * value and length-based timing leaks.
+ */
+export const safeCompare = (actual: string, expected: string) => {
+  const actualBuffer = crypto.createHash("sha256").update(actual).digest();
+  const expectedBuffer = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(actualBuffer, expectedBuffer);
 };
 
 export const hashApiKey = (rawKey: string) => {
