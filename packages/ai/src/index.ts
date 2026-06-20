@@ -12,47 +12,84 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+const HAS_CRYPTO_HASH = typeof (crypto as unknown as Record<string, unknown>).hash === "function";
+
+const contentHashFor = (value: string, skipNormalize = false) => {
+  const input = skipNormalize ? value : normalizeText(value);
+  if (HAS_CRYPTO_HASH) {
+    return (crypto as unknown as { hash: (alg: string, data: string, enc: string) => string }).hash(
+      "sha256",
+      input,
+      "hex"
+    );
+  }
+  return crypto.createHash("sha256").update(input).digest("hex");
+};
 
 const seededUnitValue = (seed: string, index: number) => {
+  if (HAS_CRYPTO_HASH) {
+    const digest = (
+      crypto as unknown as { hash: (alg: string, data: string, enc: string) => Buffer }
+    ).hash("sha256", `${seed}:${index}`, "buffer");
+    const int = digest.readUInt32BE(0);
+    return int / 0xffffffff;
+  }
   const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
 
-const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
-  const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
+const syntheticVector = (
+  text: string,
+  dimensions = DEFAULT_EMBEDDING_DIMENSIONS,
+  skipNormalize = false
+) => {
+  const normalized = skipNormalize ? text : normalizeText(text);
+  const hash = contentHashFor(normalized, true);
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index += 1) {
     const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+    values[index] = Number(centered.toFixed(8));
+  }
   return normalizeVector(values);
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const length = values.length;
+  if (length === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  let sumSq = 0;
+  for (let index = 0; index < length; index += 1) {
+    const val = values[index];
+    sumSq += val * val;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sumSq);
+  if (magnitude === 0) {
+    const results = new Array(length);
+    for (let index = 0; index < length; index += 1) {
+      results[index] = 0;
+    }
+    return results;
+  }
+
+  const results = new Array(length);
+  for (let index = 0; index < length; index += 1) {
+    results[index] = Number((values[index] / magnitude).toFixed(8));
+  }
+  return results;
 };
 
 const toEmbeddingVectorRecord = (
   text: string,
   values: number[],
   provider: EmbeddingProvider,
-  model: string
+  model: string,
+  skipNormalizeVector = false
 ): EmbeddingVectorRecord => ({
-  values: normalizeVector(values),
+  values: skipNormalizeVector ? values : normalizeVector(values),
   dimensions: values.length,
   provider,
   model,
@@ -172,6 +209,11 @@ export interface EmbeddingGenerationOptions {
 
 export const embeddingDimensions = DEFAULT_EMBEDDING_DIMENSIONS;
 
+export const contentHash = contentHashFor;
+export const seededUnit = seededUnitValue;
+export const syntheticVectorInternal = syntheticVector;
+export const normalizeVectorInternal = normalizeVector;
+
 export const embeddingRuntimeStatus = () => {
   const selection = selectEmbeddingModel();
   const configured = Boolean(process.env.OPENAI_API_KEY);
@@ -194,7 +236,13 @@ export const generateEmbeddings = async (
 
   if (!useLive) {
     return normalizedInputs.map((input) =>
-      toEmbeddingVectorRecord(input, syntheticVector(input), provider, selection.model)
+      toEmbeddingVectorRecord(
+        input,
+        syntheticVector(input, DEFAULT_EMBEDDING_DIMENSIONS, true),
+        provider,
+        selection.model,
+        true
+      )
     );
   }
 
@@ -219,16 +267,20 @@ export const generateEmbedding = async (
 };
 
 export const cosineSimilarity = (left: number[] | undefined, right: number[] | undefined) => {
-  if (!left || !right || left.length === 0 || right.length === 0 || left.length !== right.length) {
+  if (!left || !right) {
+    return 0;
+  }
+  const length = left.length;
+  if (length === 0 || length !== right.length) {
     return 0;
   }
 
   let dot = 0;
   let leftMagnitude = 0;
   let rightMagnitude = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    const leftValue = left[index] ?? 0;
-    const rightValue = right[index] ?? 0;
+  for (let index = 0; index < length; index += 1) {
+    const leftValue = left[index];
+    const rightValue = right[index];
     dot += leftValue * rightValue;
     leftMagnitude += leftValue * leftValue;
     rightMagnitude += rightValue * rightValue;
