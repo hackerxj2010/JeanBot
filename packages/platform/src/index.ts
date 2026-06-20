@@ -203,7 +203,8 @@ export const assertInternalRequest = (
   token = loadPlatformConfig().internalServiceToken
 ) => {
   const internalToken = headers["x-jeanbot-internal-token"];
-  if (!internalToken || internalToken !== token) {
+  const rawInternalToken = Array.isArray(internalToken) ? internalToken[0] : internalToken;
+  if (!rawInternalToken || !safeCompare(rawInternalToken, token)) {
     throw new Error("Unauthorized internal service request.");
   }
 };
@@ -237,6 +238,18 @@ export const fromServiceAuthContextHeader = (encoded?: string) => {
 
 export const hashApiKey = (rawKey: string) => {
   return crypto.createHash("sha256").update(rawKey).digest("hex");
+};
+
+/**
+ * Performs a timing-safe comparison of two strings by hashing them first.
+ * This prevents both value and length-based timing leaks.
+ *
+ * It is safe for any input type as it converts them to strings before hashing.
+ */
+export const safeCompare = (a: unknown, b: unknown) => {
+  const aHash = crypto.createHash("sha256").update(String(a ?? "")).digest();
+  const bHash = crypto.createHash("sha256").update(String(b ?? "")).digest();
+  return crypto.timingSafeEqual(aHash, bHash);
 };
 
 export const createApiKeyValue = () => {
