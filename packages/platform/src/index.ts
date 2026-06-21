@@ -149,7 +149,26 @@ const loadEnvFilesOnce = () => {
 
 loadEnvFilesOnce();
 
+// Cache the platform configuration to avoid redundant environment variable lookups
+// and expensive string processing on every call.
+let memoizedConfig: JeanbotPlatformConfig | undefined;
+
+/**
+ * Resets the memoized configuration. Primarily used for testing purposes.
+ */
+export const resetPlatformConfig = () => {
+  memoizedConfig = undefined;
+};
+
+/**
+ * Loads the platform configuration from environment variables.
+ * Results are memoized after the first successful load.
+ */
 export const loadPlatformConfig = (): JeanbotPlatformConfig => {
+  if (memoizedConfig) {
+    return memoizedConfig;
+  }
+
   const serviceUrls = Object.keys(servicePortByName).reduce<Record<ServiceName, string>>(
     (accumulator, service) => {
       const typedService = service as ServiceName;
@@ -161,7 +180,7 @@ export const loadPlatformConfig = (): JeanbotPlatformConfig => {
     {} as Record<ServiceName, string>
   );
 
-  return {
+  const config: JeanbotPlatformConfig = {
     nodeEnv: process.env.NODE_ENV ?? "development",
     persistenceMode: process.env.JEANBOT_PERSISTENCE_MODE === "postgres" ? "postgres" : "local",
     queueMode: process.env.JEANBOT_QUEUE_MODE === "redis" ? "redis" : "local",
@@ -186,6 +205,9 @@ export const loadPlatformConfig = (): JeanbotPlatformConfig => {
     integrationEncryptionKey:
       process.env.JEANBOT_INTEGRATION_ENCRYPTION_KEY ?? "jeanbot-dev-encryption-key"
   };
+
+  memoizedConfig = config;
+  return config;
 };
 
 export const buildInternalHeaders = (
