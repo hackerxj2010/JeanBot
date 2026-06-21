@@ -131,12 +131,87 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    async def plan_payload(self, mission_payload: dict[str, Any]) -> dict[str, Any]:
+        bundle = self.build_bundle(mission_payload)
+        return self._record_to_payload(bundle.record)
+
     async def finalize_distributed_payload(self, mission_payload: dict[str, Any]) -> MissionRunResult:
         bundle = self.build_bundle(mission_payload)
         bundle.record.active_execution = self._build_active_execution(mission_payload)
         result = await bundle.executor.finalize_distributed_execution(bundle.record, bundle.context)
         self._persist_run_summary(bundle, result)
         return result
+
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any]:
+        mission_dir = self._mission_dir(mission_id)
+        payload_path = mission_dir / "mission-payload.json"
+        run_path = mission_dir / "mission-run.json"
+
+        if not payload_path.exists():
+            raise ValueError(f"Mission payload not found for {mission_id}")
+
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+
+        if run_path.exists():
+            run_data = json.loads(run_path.read_text(encoding="utf-8"))
+            result = run_data.get("result", {})
+            payload["active_execution"] = {
+                "started_at": result.get("started_at", utc_now_iso()),
+                "outputs": result.get("outputs", {}),
+                "memory_updates": result.get("memory_updates", []),
+                "step_reports": result.get("step_reports", []),
+                "artifacts": result.get("artifacts", []),
+            }
+
+        return payload
+
+    def reconstruct_run_result(self, mission_id: str) -> MissionRunResult:
+        mission_dir = self._mission_dir(mission_id)
+        run_path = mission_dir / "mission-run.json"
+
+        if not run_path.exists():
+            raise ValueError(f"Mission run summary not found for {mission_id}")
+
+        data = json.loads(run_path.read_text(encoding="utf-8"))
+        res = data["result"]
+
+        reports = [
+            StepExecutionRecord(
+                step_id=item["step_id"],
+                started_at=item["started_at"],
+                attempts=item["attempts"],
+                summary=item["summary"],
+                diagnostics=self._build_diagnostics(item.get("diagnostics", {})),
+            )
+            for item in res.get("step_reports", [])
+        ]
+        artifacts = [
+            MissionArtifact(
+                id=item["id"],
+                kind=item["kind"],
+                title=item["title"],
+                path=item["path"],
+                created_at=item["created_at"],
+                metadata=dict(item.get("metadata", {})),
+            )
+            for item in res.get("artifacts", [])
+        ]
+
+        return MissionRunResult(
+            mission_id=res["mission_id"],
+            status=res["status"],
+            execution_mode=res["execution_mode"],
+            verification_summary=res["verification_summary"],
+            outputs=res["outputs"],
+            memory_updates=res["memory_updates"],
+            step_reports=reports,
+            artifacts=artifacts,
+            metrics=res["metrics"],
+            gaps=res["gaps"],
+            decision_log=res["decision_log"],
+            started_at=res["started_at"],
+            finished_at=res["finished_at"],
+        )
 
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -247,10 +322,10 @@ class MissionExecutorService:
             },
         ]
 
-    def _build_active_execution(self, mission_payload: dict[str, Any]) -> ActiveExecutionState:
+    def _build_active_execution(self, mission_payload: dict[str, Any]) -> ActiveExecutionState | None:
         active = mission_payload.get("active_execution", mission_payload.get("activeExecution"))
         if not active:
-            raise ValueError("distributed payload requires active_execution")
+            return None
         reports = [
             StepExecutionRecord(
                 step_id=item["step_id"],
