@@ -33,7 +33,11 @@ export const riskFromText = (text: string): RiskLevel => {
 export const redactSecrets = (input: string) => {
   return input
     .replace(/sk-[A-Za-z0-9_-]+/g, "[REDACTED_OPENAI_KEY]")
+    .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[REDACTED_ANTHROPIC_KEY]")
+    .replace(/gh[pousrt]_[A-Za-z0-9]{36}/g, "[REDACTED_GITHUB_TOKEN]")
+    .replace(/jean_[A-Za-z0-9]{48}/g, "[REDACTED_JEANBOT_KEY]")
     .replace(/AIza[A-Za-z0-9_-]+/g, "[REDACTED_GOOGLE_KEY]")
+    .replace(/AKIA[0-9A-Z]{16}/g, "[REDACTED_AWS_KEY]")
     .replace(/Bearer\s+[A-Za-z0-9._-]+/g, "Bearer [REDACTED_TOKEN]");
 };
 
