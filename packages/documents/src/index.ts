@@ -48,13 +48,26 @@ export class LocalJsonStore<T> {
   }
 
   private toPath(key: string) {
+    if (key.includes("..")) {
+      throw new Error(`Path traversal attempt blocked for key "${key}".`);
+    }
+
     const relative = key
       .split("/")
       .filter(Boolean)
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const resolvedPath = path.join(this.baseDirectory, `${relative}.json`);
+    const absoluteBase = path.resolve(this.baseDirectory);
+    const absoluteResolved = path.resolve(resolvedPath);
+
+    const relativeToRoot = path.relative(absoluteBase, absoluteResolved);
+    if (relativeToRoot.startsWith("..") || path.isAbsolute(relativeToRoot)) {
+      throw new Error(`Path traversal blocked for key "${key}".`);
+    }
+
+    return resolvedPath;
   }
 
   private readPath(filePath: string) {
