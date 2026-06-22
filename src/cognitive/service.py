@@ -138,6 +138,32 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any] | None:
+        mission_dir = Path(self.workspace_root) / ".jeanbot" / "missions" / mission_id
+        payload_path = mission_dir / "mission-payload.json"
+        run_path = mission_dir / "mission-run.json"
+
+        if not payload_path.exists():
+            return None
+
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        if run_path.exists():
+            run_data = json.loads(run_path.read_text(encoding="utf-8"))
+            if "result" in run_data:
+                payload["active_execution"] = run_data["result"]
+
+        return payload
+
+    async def reconstruct_run_result(self, mission_id: str) -> MissionRunResult | None:
+        payload = self.get_mission_payload(mission_id)
+        if not payload or not payload.get("active_execution"):
+            return None
+
+        bundle = self.build_bundle(payload)
+        return await bundle.executor.finalize_distributed_execution(
+            bundle.record, bundle.context
+        )
+
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
 
