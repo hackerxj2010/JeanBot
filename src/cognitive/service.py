@@ -138,6 +138,73 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any] | None:
+        mission_dir = self._mission_dir(mission_id)
+        payload_path = mission_dir / "mission-payload.json"
+        run_path = mission_dir / "mission-run.json"
+
+        if not payload_path.exists():
+            return None
+
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        if run_path.exists():
+            run_data = json.loads(run_path.read_text(encoding="utf-8"))
+            payload["active_execution"] = run_data.get("result")
+
+        return payload
+
+    def reconstruct_run_result(self, mission_id: str) -> MissionRunResult | None:
+        mission_dir = self._mission_dir(mission_id)
+        run_path = mission_dir / "mission-run.json"
+
+        if not run_path.exists():
+            return None
+
+        run_data = json.loads(run_path.read_text(encoding="utf-8"))
+        result_data = run_data.get("result")
+        if not result_data:
+            return None
+
+        reports = [
+            StepExecutionRecord(
+                step_id=item["step_id"],
+                started_at=item["started_at"],
+                attempts=item["attempts"],
+                summary=item["summary"],
+                diagnostics=self._build_diagnostics(item["diagnostics"])
+                if item.get("diagnostics")
+                else None,
+            )
+            for item in result_data.get("step_reports", [])
+        ]
+        artifacts = [
+            MissionArtifact(
+                id=item["id"],
+                kind=item["kind"],
+                title=item["title"],
+                path=item["path"],
+                created_at=item["created_at"],
+                metadata=item.get("metadata", {}),
+            )
+            for item in result_data.get("artifacts", [])
+        ]
+
+        return MissionRunResult(
+            mission_id=result_data["mission_id"],
+            status=result_data["status"],
+            execution_mode=result_data["execution_mode"],
+            verification_summary=result_data["verification_summary"],
+            outputs=result_data.get("outputs", {}),
+            memory_updates=result_data.get("memory_updates", []),
+            step_reports=reports,
+            artifacts=artifacts,
+            metrics=result_data.get("metrics", {}),
+            gaps=result_data.get("gaps", []),
+            decision_log=result_data.get("decision_log", []),
+            started_at=result_data["started_at"],
+            finished_at=result_data["finished_at"],
+        )
+
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
 
