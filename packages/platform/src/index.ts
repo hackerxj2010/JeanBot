@@ -4,6 +4,9 @@ import path from "node:path";
 
 import type { ServiceAuthContext, ServiceName } from "@jeanbot/types";
 
+// Node 22 crypto.hash detection
+const HAS_CRYPTO_HASH = typeof (crypto as unknown as Record<string, unknown>).hash === "function";
+
 export interface JeanbotPlatformConfig {
   nodeEnv: string;
   persistenceMode: "local" | "postgres";
@@ -149,7 +152,18 @@ const loadEnvFilesOnce = () => {
 
 loadEnvFilesOnce();
 
+// Memoization cache for platform config
+let memoizedConfig: JeanbotPlatformConfig | undefined;
+
+/**
+ * Loads the platform configuration.
+ * Optimized to memoize the result to avoid repeated environment lookups.
+ */
 export const loadPlatformConfig = (): JeanbotPlatformConfig => {
+  if (memoizedConfig) {
+    return memoizedConfig;
+  }
+
   const serviceUrls = Object.keys(servicePortByName).reduce<Record<ServiceName, string>>(
     (accumulator, service) => {
       const typedService = service as ServiceName;
@@ -161,7 +175,7 @@ export const loadPlatformConfig = (): JeanbotPlatformConfig => {
     {} as Record<ServiceName, string>
   );
 
-  return {
+  memoizedConfig = {
     nodeEnv: process.env.NODE_ENV ?? "development",
     persistenceMode: process.env.JEANBOT_PERSISTENCE_MODE === "postgres" ? "postgres" : "local",
     queueMode: process.env.JEANBOT_QUEUE_MODE === "redis" ? "redis" : "local",
@@ -186,6 +200,16 @@ export const loadPlatformConfig = (): JeanbotPlatformConfig => {
     integrationEncryptionKey:
       process.env.JEANBOT_INTEGRATION_ENCRYPTION_KEY ?? "jeanbot-dev-encryption-key"
   };
+
+  return memoizedConfig;
+};
+
+/**
+ * Resets the memoized configuration.
+ * Useful for test suites that need to change environment variables.
+ */
+export const resetPlatformConfig = () => {
+  memoizedConfig = undefined;
 };
 
 export const buildInternalHeaders = (
@@ -236,6 +260,9 @@ export const fromServiceAuthContextHeader = (encoded?: string) => {
 };
 
 export const hashApiKey = (rawKey: string) => {
+  if (HAS_CRYPTO_HASH) {
+    return (crypto as any).hash("sha256", rawKey, "hex");
+  }
   return crypto.createHash("sha256").update(rawKey).digest("hex");
 };
 
