@@ -138,6 +138,28 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    def reconstruct_run_result(self, mission_id: str) -> MissionRunResult | None:
+        mission_dir = self._mission_dir(mission_id)
+        run_path = mission_dir / "mission-run.json"
+        if not run_path.exists():
+            return None
+        data = json.loads(run_path.read_text(encoding="utf-8"))
+        return self._build_run_result_from_dict(data["result"])
+
+    def get_mission_payload(self, mission_id: str) -> dict[str, Any] | None:
+        mission_dir = self._mission_dir(mission_id)
+        payload_path = mission_dir / "mission-payload.json"
+        run_path = mission_dir / "mission-run.json"
+        if not payload_path.exists():
+            return None
+
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        if run_path.exists():
+            run_data = json.loads(run_path.read_text(encoding="utf-8"))
+            payload["active_execution"] = run_data["result"]
+
+        return payload
+
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
 
@@ -365,3 +387,39 @@ class MissionExecutorService:
 
     def _mission_id(self) -> str:
         return f"py-mission-{uuid.uuid4().hex[:12]}"
+
+    def _build_run_result_from_dict(self, data: dict[str, Any]) -> MissionRunResult:
+        return MissionRunResult(
+            mission_id=data["mission_id"],
+            status=data["status"],
+            execution_mode=data["execution_mode"],
+            verification_summary=data["verification_summary"],
+            outputs=dict(data.get("outputs", {})),
+            memory_updates=list(data.get("memory_updates", [])),
+            step_reports=[self._build_step_report(r) for r in data.get("step_reports", [])],
+            artifacts=[self._build_artifact(a) for a in data.get("artifacts", [])],
+            metrics=dict(data.get("metrics", {})),
+            gaps=list(data.get("gaps", [])),
+            decision_log=list(data.get("decision_log", [])),
+            started_at=data["started_at"],
+            finished_at=data["finished_at"],
+        )
+
+    def _build_step_report(self, data: dict[str, Any]) -> StepExecutionRecord:
+        return StepExecutionRecord(
+            step_id=data["step_id"],
+            started_at=data["started_at"],
+            attempts=data["attempts"],
+            summary=data["summary"],
+            diagnostics=self._build_diagnostics(data["diagnostics"]) if data.get("diagnostics") else None,
+        )
+
+    def _build_artifact(self, data: dict[str, Any]) -> MissionArtifact:
+        return MissionArtifact(
+            id=data["id"],
+            kind=data["kind"],
+            title=data["title"],
+            path=data["path"],
+            created_at=data["created_at"],
+            metadata=dict(data.get("metadata", {})),
+        )
