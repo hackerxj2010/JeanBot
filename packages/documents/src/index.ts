@@ -48,13 +48,25 @@ export class LocalJsonStore<T> {
   }
 
   private toPath(key: string) {
-    const relative = key
-      .split("/")
-      .filter(Boolean)
-      .map(sanitizeSegment)
-      .join(path.sep);
+    if (path.isAbsolute(key)) {
+      throw new Error(`Absolute paths are not allowed in LocalJsonStore: ${key}`);
+    }
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const segments = key.split(/[/\\]/).filter(Boolean);
+    for (const segment of segments) {
+      if (segment === "..") {
+        throw new Error(`Traversal segments (..) are not allowed in LocalJsonStore: ${key}`);
+      }
+    }
+
+    const relative = segments.map(sanitizeSegment).join(path.sep);
+    const resolvedPath = path.resolve(this.baseDirectory, `${relative}.json`);
+
+    if (!resolvedPath.startsWith(path.resolve(this.baseDirectory))) {
+      throw new Error(`Resolved path is outside of base directory: ${resolvedPath}`);
+    }
+
+    return resolvedPath;
   }
 
   private readPath(filePath: string) {
