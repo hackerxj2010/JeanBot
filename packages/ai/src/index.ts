@@ -12,24 +12,38 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
+const HAS_CRYPTO_HASH =
+  typeof (crypto as unknown as Record<string, unknown>).hash === "function";
+
 const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+  HAS_CRYPTO_HASH
+    ? (crypto as unknown as { hash: (a: string, b: string, c: string) => string }).hash(
+        "sha256",
+        normalizeText(value),
+        "hex"
+      )
+    : crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
-  return int / 0xffffffff;
+  const digest = HAS_CRYPTO_HASH
+    ? (crypto as unknown as { hash: (a: string, b: string, c: string) => Uint8Array }).hash(
+        "sha256",
+        `${seed}:${index}`,
+        "buffer"
+      )
+    : crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  const int = (digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3];
+  return (int >>> 0) / 0xffffffff;
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  const values = new Array(dimensions);
+  for (let i = 0; i < dimensions; i++) {
+    const centered = seededUnitValue(hash, i) * 2 - 1;
+    values[i] = Number(centered.toFixed(8));
+  }
   return normalizeVector(values);
 };
 
