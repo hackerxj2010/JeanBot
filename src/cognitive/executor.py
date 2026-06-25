@@ -860,6 +860,9 @@ class MissionExecutor:
             None,
         )
 
+    async def _skip_step(self, step: MissionStep) -> str:
+        return "skipped"
+
     async def _execute_step(
         self,
         record: MissionRecord,
@@ -1189,6 +1192,8 @@ class MissionExecutor:
             batch_results = await asyncio.gather(
                 *[
                     self._execute_step(record, step, template_by_capability[step.capability], context)
+                    if step.status != "completed"
+                    else self._skip_step(step)
                     for step in batch
                 ],
                 return_exceptions=True,
@@ -1199,6 +1204,10 @@ class MissionExecutor:
             
             for i, result in enumerate(batch_results):
                 step = batch[i]
+                if result == "skipped":
+                    remaining_steps.discard(step.id)
+                    continue
+
                 if isinstance(result, StepOutcome):
                     outputs[step.id] = {
                         "assignee": step.assignee,
