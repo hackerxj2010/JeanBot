@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 
+const HAS_CRYPTO_HASH = typeof (crypto as any).hash === "function";
+
 import { selectEmbeddingModel } from "@jeanbot/model-router";
 import { recordCounter, recordDuration } from "@jeanbot/telemetry";
 import type { EmbeddingProvider, EmbeddingVectorRecord } from "@jeanbot/types";
@@ -12,11 +14,22 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+const contentHashFor = (value: string) => {
+  const normalized = normalizeText(value);
+  if (HAS_CRYPTO_HASH) {
+    return (crypto as any).hash("sha256", normalized, "hex");
+  }
+  return crypto.createHash("sha256").update(normalized).digest("hex");
+};
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  const input = `${seed}:${index}`;
+  if (HAS_CRYPTO_HASH) {
+    const digest = (crypto as any).hash("sha256", input, "buffer");
+    const int = ((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) >>> 0;
+    return int / 0xffffffff;
+  }
+  const digest = crypto.createHash("sha256").update(input).digest();
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
@@ -24,12 +37,11 @@ const seededUnitValue = (seed: string, index: number) => {
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index += 1) {
     const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+    values[index] = Number(centered.toFixed(8));
+  }
   return normalizeVector(values);
 };
 
@@ -224,21 +236,11 @@ export const cosineSimilarity = (left: number[] | undefined, right: number[] | u
   }
 
   let dot = 0;
-  let leftMagnitude = 0;
-  let rightMagnitude = 0;
   for (let index = 0; index < left.length; index += 1) {
-    const leftValue = left[index] ?? 0;
-    const rightValue = right[index] ?? 0;
-    dot += leftValue * rightValue;
-    leftMagnitude += leftValue * leftValue;
-    rightMagnitude += rightValue * rightValue;
+    dot += (left[index] ?? 0) * (right[index] ?? 0);
   }
 
-  if (leftMagnitude === 0 || rightMagnitude === 0) {
-    return 0;
-  }
-
-  return dot / (Math.sqrt(leftMagnitude) * Math.sqrt(rightMagnitude));
+  return dot;
 };
 
 export const normalizeEmbeddingText = normalizeText;
