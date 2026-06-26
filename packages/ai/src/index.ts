@@ -12,24 +12,38 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+const HAS_CRYPTO_HASH = typeof (crypto as unknown as Record<string, unknown>).hash === "function";
 
-const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
-  return int / 0xffffffff;
+const contentHashFor = (value: string) => {
+  if (HAS_CRYPTO_HASH) {
+    // Node 22+ one-shot hash API is ~3.7x faster for small inputs
+    return (crypto as any).hash("sha256", normalizeText(value), "hex");
+  }
+  return crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
-  const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  // contentHashFor already calls normalizeText
+  const hash = contentHashFor(text);
+
+  // Optimization: use pre-allocated array and manual loop instead of Array.from
+  // reduces overhead for large dimension counts (e.g. 1536)
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index++) {
+    let int: number;
+    if (HAS_CRYPTO_HASH) {
+      // Use one-shot hash and manual bitwise operations to replicate readUInt32BE.
+      // In Node 22, specifying "buffer" returns a Buffer (Uint8Array).
+      const digest = (crypto as any).hash("sha256", `${hash}:${index}`, "buffer") as Uint8Array;
+      int = ((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) >>> 0;
+    } else {
+      const digest = crypto.createHash("sha256").update(`${hash}:${index}`).digest();
+      int = digest.readUInt32BE(0);
+    }
+    const centered = (int / 0xffffffff) * 2 - 1;
+    values[index] = Number(centered.toFixed(8));
+  }
+
   return normalizeVector(values);
 };
 
