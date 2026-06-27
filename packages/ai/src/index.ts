@@ -10,40 +10,92 @@ const OPENAI_BATCH_SIZE = 32;
 const MAX_CONCURRENCY = 3;
 const MAX_RETRIES = 2;
 
+interface CryptoWithHash {
+  hash(algorithm: string, data: Uint8Array | string, encoding: "hex" | "buffer"): string | Uint8Array;
+}
+
+/**
+ * Feature check for Node 22's one-shot crypto.hash API.
+ */
+const HAS_CRYPTO_HASH = typeof (crypto as unknown as Record<string, unknown>).hash === "function";
+
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+/**
+ * Internal hash function that assumes input is already normalized.
+ */
+const rawContentHashFor = (value: string): string => {
+  if (HAS_CRYPTO_HASH) {
+    return (crypto as unknown as CryptoWithHash).hash("sha256", value, "hex") as string;
+  }
+  return crypto.createHash("sha256").update(value).digest("hex");
+};
+
+const contentHashFor = (value: string) => rawContentHashFor(normalizeText(value));
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  const data = `${seed}:${index}`;
+  if (HAS_CRYPTO_HASH) {
+    // Optimization: Use Node 22's one-shot hash API if available
+    const digest = (crypto as unknown as CryptoWithHash).hash(
+      "sha256",
+      data,
+      "buffer"
+    ) as Uint8Array;
+    // Manual bitwise operation for 32-bit integer derivation
+    const int = ((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) >>> 0;
+    return int / 0xffffffff;
+  }
+  const digest = crypto.createHash("sha256").update(data).digest();
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
 
-const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
+export const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
+  // Optimization: Use rawContentHashFor to avoid redundant normalizeText call
+  const hash = rawContentHashFor(normalized);
+  const values = new Array(dimensions);
+
+  // Optimization: Use manual loop instead of Array.from for better performance
+  for (let index = 0; index < dimensions; index += 1) {
     const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+    values[index] = Number(centered.toFixed(8));
+  }
+
   return normalizeVector(values);
 };
 
-const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+export const normalizeVector = (values: number[]) => {
+  const length = values.length;
+  if (length === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  // Optimization: Use manual loop instead of reduce for better performance
+  let sum = 0;
+  for (let index = 0; index < length; index += 1) {
+    const value = values[index];
+    sum += value * value;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sum);
+  if (magnitude === 0) {
+    const result = new Array(length);
+    for (let index = 0; index < length; index += 1) {
+      result[index] = 0;
+    }
+    return result;
+  }
+
+  // Optimization: Pre-calculate inverse magnitude to replace division with multiplication in loop
+  const invMagnitude = 1 / magnitude;
+  const result = new Array(length);
+  for (let index = 0; index < length; index += 1) {
+    result[index] = Number((values[index] * invMagnitude).toFixed(8));
+  }
+
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
@@ -219,16 +271,23 @@ export const generateEmbedding = async (
 };
 
 export const cosineSimilarity = (left: number[] | undefined, right: number[] | undefined) => {
-  if (!left || !right || left.length === 0 || right.length === 0 || left.length !== right.length) {
+  if (!left || !right) {
+    return 0;
+  }
+
+  const length = left.length;
+  if (length === 0 || length !== right.length) {
     return 0;
   }
 
   let dot = 0;
   let leftMagnitude = 0;
   let rightMagnitude = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    const leftValue = left[index] ?? 0;
-    const rightValue = right[index] ?? 0;
+
+  // Optimization: Remove redundant safety checks and nullish coalescing inside the loop
+  for (let index = 0; index < length; index += 1) {
+    const leftValue = left[index];
+    const rightValue = right[index];
     dot += leftValue * rightValue;
     leftMagnitude += leftValue * leftValue;
     rightMagnitude += rightValue * rightValue;
