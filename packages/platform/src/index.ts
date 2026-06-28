@@ -149,7 +149,22 @@ const loadEnvFilesOnce = () => {
 
 loadEnvFilesOnce();
 
+/**
+ * Global cache for platform configuration to avoid redundant process.env lookups
+ * and object construction.
+ */
+let cachedConfig: JeanbotPlatformConfig | undefined;
+
+/**
+ * Loads the platform configuration, memoizing the result after the first call.
+ * This provides a significant performance boost for service-to-service communication
+ * where configuration is accessed frequently to build request headers.
+ */
 export const loadPlatformConfig = (): JeanbotPlatformConfig => {
+  if (cachedConfig) {
+    return cachedConfig;
+  }
+
   const serviceUrls = Object.keys(servicePortByName).reduce<Record<ServiceName, string>>(
     (accumulator, service) => {
       const typedService = service as ServiceName;
@@ -161,7 +176,7 @@ export const loadPlatformConfig = (): JeanbotPlatformConfig => {
     {} as Record<ServiceName, string>
   );
 
-  return {
+  const config: JeanbotPlatformConfig = {
     nodeEnv: process.env.NODE_ENV ?? "development",
     persistenceMode: process.env.JEANBOT_PERSISTENCE_MODE === "postgres" ? "postgres" : "local",
     queueMode: process.env.JEANBOT_QUEUE_MODE === "redis" ? "redis" : "local",
@@ -186,6 +201,9 @@ export const loadPlatformConfig = (): JeanbotPlatformConfig => {
     integrationEncryptionKey:
       process.env.JEANBOT_INTEGRATION_ENCRYPTION_KEY ?? "jeanbot-dev-encryption-key"
   };
+
+  cachedConfig = config;
+  return config;
 };
 
 export const buildInternalHeaders = (
