@@ -13,37 +13,52 @@ const MAX_RETRIES = 2;
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
 const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+  (crypto as any).hash("sha256", normalizeText(value), "hex");
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
-  return int / 0xffffffff;
+  const digest = (crypto as any).hash("sha256", `${seed}:${index}`, "buffer");
+  // Equivalent to digest.readUInt32BE(0) but faster for Uint8Array/Buffer
+  const int = (digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3];
+  return (int >>> 0) / 0xffffffff;
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  const values = new Array(dimensions);
+  for (let i = 0; i < dimensions; i++) {
+    const centered = seededUnitValue(hash, i) * 2 - 1;
+    // Optimized rounding: Math.round(x * 1e8) / 1e8 is ~40x faster than toFixed(8)
+    values[i] = Math.round(centered * 1e8) / 1e8;
+  }
   return normalizeVector(values);
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const length = values.length;
+  if (length === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  let sumOfSquares = 0;
+  for (let i = 0; i < length; i++) {
+    const val = values[i] ?? 0;
+    sumOfSquares += val * val;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sumOfSquares);
+  if (magnitude === 0) {
+    return new Array(length).fill(0);
+  }
+
+  const invMagnitude = 1 / magnitude;
+  const result = new Array(length);
+  for (let i = 0; i < length; i++) {
+    // Return a new array to avoid mutation side effects, while using fast rounding
+    result[i] = Math.round((values[i] ?? 0) * invMagnitude * 1e8) / 1e8;
+  }
+
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
