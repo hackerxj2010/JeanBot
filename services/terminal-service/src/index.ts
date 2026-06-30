@@ -91,10 +91,22 @@ export class TerminalService {
     return Math.max(1_000, Math.min(parsed, 60_000));
   }
 
+  /**
+   * Resolves and validates the current working directory for terminal commands.
+   * Ensures the directory is either within the allowed workspace root or the
+   * current project root to prevent unauthorized filesystem access.
+   */
   private resolveCwd(cwd: string) {
     const resolved = path.resolve(cwd);
     const allowedRoot = this.workspaceRoot();
-    if (!resolved.startsWith(allowedRoot) && !resolved.startsWith(path.resolve("."))) {
+    const currentProjectRoot = path.resolve(".");
+
+    const isAllowed = (target: string, root: string) => {
+      const relative = path.relative(root, target);
+      return !relative.startsWith("..") && !path.isAbsolute(relative);
+    };
+
+    if (!isAllowed(resolved, allowedRoot) && !isAllowed(resolved, currentProjectRoot)) {
       throw new Error(`Terminal cwd "${resolved}" is outside the allowed workspace root.`);
     }
 

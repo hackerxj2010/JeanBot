@@ -47,14 +47,27 @@ export class LocalJsonStore<T> {
     mkdirSync(baseDirectory, { recursive: true });
   }
 
+  /**
+   * Resolves a key to a safe absolute file path within the base directory.
+   * Prevents path traversal by validating that the final resolved path is still
+   * under the intended base directory.
+   */
   private toPath(key: string) {
+    const base = path.resolve(this.baseDirectory);
     const relative = key
-      .split("/")
+      .split(/[/\\]/)
       .filter(Boolean)
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const fullPath = path.resolve(base, `${relative}.json`);
+
+    const relativeFromBase = path.relative(base, fullPath);
+    if (relativeFromBase.startsWith("..") || path.isAbsolute(relativeFromBase)) {
+      throw new Error(`Invalid store key "${key}" results in path outside base directory.`);
+    }
+
+    return fullPath;
   }
 
   private readPath(filePath: string) {
