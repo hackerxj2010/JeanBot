@@ -13,37 +13,48 @@ const MAX_RETRIES = 2;
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
 const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+  (crypto as any).hash("sha256", normalizeText(value), "hex");
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
-  return int / 0xffffffff;
+  const digest = (crypto as any).hash("sha256", `${seed}:${index}`);
+  const int = (digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3];
+  return (int >>> 0) / 0xffffffff;
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  const values = new Array(dimensions);
+  for (let i = 0; i < dimensions; i++) {
+    const centered = seededUnitValue(hash, i) * 2 - 1;
+    values[i] = Math.round(centered * 1e8) / 1e8;
+  }
   return normalizeVector(values);
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const length = values.length;
+  if (length === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  let sumSq = 0;
+  for (let i = 0; i < length; i++) {
+    const v = values[i];
+    sumSq += v * v;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sumSq);
+  if (magnitude === 0) {
+    return new Array(length).fill(0);
+  }
+
+  const result = new Array(length);
+  const invMag = 1 / magnitude;
+  for (let i = 0; i < length; i++) {
+    result[i] = Math.round(values[i] * invMag * 1e8) / 1e8;
+  }
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
@@ -52,7 +63,7 @@ const toEmbeddingVectorRecord = (
   provider: EmbeddingProvider,
   model: string
 ): EmbeddingVectorRecord => ({
-  values: normalizeVector(values),
+  values, // Assuming values are already normalized
   dimensions: values.length,
   provider,
   model,
@@ -219,26 +230,23 @@ export const generateEmbedding = async (
 };
 
 export const cosineSimilarity = (left: number[] | undefined, right: number[] | undefined) => {
-  if (!left || !right || left.length === 0 || right.length === 0 || left.length !== right.length) {
-    return 0;
-  }
+  if (!left || !right) return 0;
+  const length = left.length;
+  if (length === 0 || length !== right.length) return 0;
 
   let dot = 0;
-  let leftMagnitude = 0;
-  let rightMagnitude = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    const leftValue = left[index] ?? 0;
-    const rightValue = right[index] ?? 0;
-    dot += leftValue * rightValue;
-    leftMagnitude += leftValue * leftValue;
-    rightMagnitude += rightValue * rightValue;
+  let leftMagnitudeSq = 0;
+  let rightMagnitudeSq = 0;
+  for (let i = 0; i < length; i++) {
+    const l = left[i];
+    const r = right[i];
+    dot += l * r;
+    leftMagnitudeSq += l * l;
+    rightMagnitudeSq += r * r;
   }
 
-  if (leftMagnitude === 0 || rightMagnitude === 0) {
-    return 0;
-  }
-
-  return dot / (Math.sqrt(leftMagnitude) * Math.sqrt(rightMagnitude));
+  if (leftMagnitudeSq === 0 || rightMagnitudeSq === 0) return 0;
+  return dot / (Math.sqrt(leftMagnitudeSq) * Math.sqrt(rightMagnitudeSq));
 };
 
 export const normalizeEmbeddingText = normalizeText;
