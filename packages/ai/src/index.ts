@@ -12,38 +12,74 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+interface CryptoWithHash {
+  hash(algorithm: string, data: string, encoding?: "hex" | "buffer"): Uint8Array | string;
+}
+
+/**
+ * Internal helper to calculate hash for already normalized text.
+ * Uses Node 22's one-shot crypto.hash if available, otherwise falls back to createHash.
+ */
+const rawContentHashFor = (normalizedValue: string): string => {
+  if ("hash" in crypto) {
+    return (crypto as unknown as CryptoWithHash).hash("sha256", normalizedValue, "hex");
+  }
+  return crypto.createHash("sha256").update(normalizedValue).digest("hex");
+};
+
+const contentHashFor = (value: string) => rawContentHashFor(normalizeText(value));
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
-  return int / 0xffffffff;
+  let digest: Uint8Array;
+  if ("hash" in crypto) {
+    digest = (crypto as unknown as CryptoWithHash).hash("sha256", `${seed}:${index}`);
+  } else {
+    digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  }
+  // Extract 32-bit unsigned integer from the first 4 bytes of the digest
+  const int = (digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3];
+  return (int >>> 0) / 0xffffffff;
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
+  const hash = rawContentHashFor(normalized);
+  const values = new Array(dimensions);
+
+  for (let index = 0; index < dimensions; index++) {
     const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+    // Faster alternative to Number(x.toFixed(8))
+    values[index] = Math.round(centered * 1e8) / 1e8;
+  }
+
   return normalizeVector(values);
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const len = values.length;
+  if (len === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  let sumSq = 0;
+  for (let i = 0; i < len; i++) {
+    const v = values[i];
+    sumSq += v * v;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sumSq);
+  if (magnitude === 0) {
+    return new Array(len).fill(0);
+  }
+
+  const invMagnitude = 1 / magnitude;
+  const result = new Array(len);
+  for (let i = 0; i < len; i++) {
+    // Faster alternative to Number(x.toFixed(8))
+    result[i] = Math.round(values[i] * invMagnitude * 1e8) / 1e8;
+  }
+
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
