@@ -12,38 +12,82 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+// Node 22+ crypto.hash typing
+interface CryptoWithHash {
+  hash(algorithm: string, data: string | Uint8Array, encoding?: "hex" | "buffer"): Uint8Array | string;
+}
 
+/**
+ * Optimizes content hashing using Node 22's one-shot crypto.hash when available.
+ */
+const contentHashFor = (normalized: string) => {
+  if (typeof (crypto as unknown as CryptoWithHash).hash === "function") {
+    return (crypto as unknown as CryptoWithHash).hash("sha256", normalized, "hex") as string;
+  }
+  return crypto.createHash("sha256").update(normalized).digest("hex");
+};
+
+/**
+ * Derives a seeded unit value [0, 1) from a seed and index.
+ * Uses Node 22's one-shot crypto.hash for ~2x performance in hot loops.
+ */
 const seededUnitValue = (seed: string, index: number) => {
+  if (typeof (crypto as unknown as CryptoWithHash).hash === "function") {
+    const digest = (crypto as unknown as CryptoWithHash).hash("sha256", `${seed}:${index}`, "buffer") as Uint8Array;
+    // Manual big-endian uint32 read for performance
+    const int = (digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3];
+    return (int >>> 0) / 0xffffffff;
+  }
   const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
 
+/**
+ * Generates a synthetic embedding vector for a given text.
+ * Optimized with pre-allocated arrays and manual loops for high-concurrency workloads.
+ */
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  const values = new Array(dimensions);
+  for (let i = 0; i < dimensions; i++) {
+    const centered = seededUnitValue(hash, i) * 2 - 1;
+    values[i] = Number(centered.toFixed(8));
+  }
   return normalizeVector(values);
 };
 
+/**
+ * Normalizes a vector to unit length.
+ * Optimized with manual loops to avoid iterator overhead and redundant allocations.
+ */
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const len = values.length;
+  if (len === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+  let sumSquared = 0;
+  for (let i = 0; i < len; i++) {
+    const val = values[i];
+    sumSquared += val * val;
+  }
+  const magnitude = Math.sqrt(sumSquared);
+
   if (magnitude === 0) {
-    return values.map(() => 0);
+    const zeroed = new Array(len);
+    for (let i = 0; i < len; i++) {
+      zeroed[i] = 0;
+    }
+    return zeroed;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const result = new Array(len);
+  for (let i = 0; i < len; i++) {
+    result[i] = Number((values[i] / magnitude).toFixed(8));
+  }
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
@@ -57,7 +101,7 @@ const toEmbeddingVectorRecord = (
   provider,
   model,
   generatedAt: new Date().toISOString(),
-  contentHash: contentHashFor(text)
+  contentHash: contentHashFor(normalizeText(text))
 });
 
 const sleep = (timeMs: number) =>
@@ -218,6 +262,10 @@ export const generateEmbedding = async (
   return record;
 };
 
+/**
+ * Calculates the cosine similarity between two vectors.
+ * Optimized with manual loop and removal of redundant safety checks inside the hot loop.
+ */
 export const cosineSimilarity = (left: number[] | undefined, right: number[] | undefined) => {
   if (!left || !right || left.length === 0 || right.length === 0 || left.length !== right.length) {
     return 0;
@@ -226,9 +274,10 @@ export const cosineSimilarity = (left: number[] | undefined, right: number[] | u
   let dot = 0;
   let leftMagnitude = 0;
   let rightMagnitude = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    const leftValue = left[index] ?? 0;
-    const rightValue = right[index] ?? 0;
+  const len = left.length;
+  for (let index = 0; index < len; index += 1) {
+    const leftValue = left[index];
+    const rightValue = right[index];
     dot += leftValue * rightValue;
     leftMagnitude += leftValue * leftValue;
     rightMagnitude += rightValue * rightValue;
@@ -242,4 +291,4 @@ export const cosineSimilarity = (left: number[] | undefined, right: number[] | u
 };
 
 export const normalizeEmbeddingText = normalizeText;
-export const embeddingContentHash = contentHashFor;
+export const embeddingContentHash = (text: string) => contentHashFor(normalizeText(text));
