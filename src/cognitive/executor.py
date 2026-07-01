@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Protocol
 
@@ -1145,22 +1145,46 @@ class MissionExecutor:
         )
 
     async def execute(self, record: MissionRecord, context: ExecutionContext) -> MissionRunResult:
-        # Attempt to recover existing state if available
-        existing_state = await self.file_service.load_mission_state(record.objective.id)
-        if existing_state:
-            print(f"Resuming mission {record.objective.id} from persisted state.")
-            # Merging logic could be more complex, but for now we focus on basic recovery parity
-            record.decision_log.extend(existing_state.get("decision_log", []))
-            record.replan_history.extend(existing_state.get("replan_history", []))
-
         started_at = utc_now_iso()
         outputs: dict[str, Any] = {}
         memory_updates: list[str] = []
         step_reports: list[StepExecutionRecord] = []
         artifacts: list[MissionArtifact] = []
-        
+
+        # Attempt to recover existing state if available
+        existing_state = await self.file_service.load_mission_state(record.objective.id)
+        if existing_state:
+            print(f"Resuming mission {record.objective.id} from persisted state.")
+            record.decision_log = existing_state.get("decision_log", [])
+            record.replan_history = existing_state.get("replan_history", [])
+            record.plan_version = existing_state.get("plan_version", record.plan_version)
+
+            outputs.update(existing_state.get("outputs", {}))
+            memory_updates.extend(existing_state.get("memory_updates", []))
+
+            # Restore step statuses
+            step_statuses = existing_state.get("step_statuses", {})
+            if record.plan:
+                for step in record.plan.steps:
+                    if step.id in step_statuses:
+                        step.status = step_statuses[step.id]
+
+            for r_dict in existing_state.get("step_reports", []):
+                diag_dict = r_dict.get("diagnostics")
+                diagnostics = StepExecutionDiagnostics(**diag_dict) if diag_dict else None
+                step_reports.append(StepExecutionRecord(
+                    step_id=r_dict["step_id"],
+                    started_at=r_dict["started_at"],
+                    attempts=r_dict["attempts"],
+                    summary=r_dict["summary"],
+                    diagnostics=diagnostics
+                ))
+
+            for a_dict in existing_state.get("artifacts", []):
+                artifacts.append(MissionArtifact(**a_dict))
+
         plan = self._require_plan(record)
-        remaining_steps = {step.id for step in plan.steps}
+        remaining_steps = {step.id for step in plan.steps if step.status not in ("completed", "skipped")}
         
         while remaining_steps:
             active_plan = self._require_plan(record)
@@ -1243,6 +1267,11 @@ class MissionExecutor:
                 "decision_log": record.decision_log,
                 "replan_history": record.replan_history,
                 "plan_version": record.plan_version,
+                "step_statuses": {s.id: s.status for s in active_plan.steps},
+                "outputs": outputs,
+                "memory_updates": memory_updates,
+                "step_reports": [asdict(r) for r in step_reports],
+                "artifacts": [asdict(a) for a in artifacts],
             })
 
             await self.audit_service.record(
