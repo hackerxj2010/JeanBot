@@ -12,38 +12,84 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
-
-const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
-  return int / 0xffffffff;
+/**
+ * Optimized hash generation using Node 22's one-shot crypto.hash.
+ * Falls back to createHash for environment safety if needed.
+ */
+const contentHashFor = (value: string) => {
+  const normalized = normalizeText(value);
+  if (typeof (crypto as any).hash === "function") {
+    return (crypto as any).hash("sha256", normalized, "hex") as string;
+  }
+  return crypto.createHash("sha256").update(normalized).digest("hex");
 };
 
+/**
+ * Derives a seeded unit value [0, 1) from a seed and index.
+ * Optimized using one-shot hashing and manual bitwise operations.
+ */
+const seededUnitValue = (seed: string, index: number) => {
+  const data = `${seed}:${index}`;
+  let digest: Uint8Array;
+
+  if (typeof (crypto as any).hash === "function") {
+    digest = (crypto as any).hash("sha256", data, "buffer") as Uint8Array;
+  } else {
+    digest = crypto.createHash("sha256").update(data).digest();
+  }
+
+  // Manual readUInt32BE(0) for performance
+  const int = (digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3];
+  return (int >>> 0) / 0xffffffff;
+};
+
+/**
+ * Generates a synthetic embedding vector for a given text.
+ * Optimized with pre-allocated arrays and manual loops to minimize GC pressure.
+ */
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
-  const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
+  const hash = contentHashFor(text);
+  const values = new Array(dimensions);
+
+  for (let index = 0; index < dimensions; index++) {
     const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+    // We retain toFixed(8) to ensure exact bit-for-bit output compatibility
+    values[index] = Number(centered.toFixed(8));
+  }
+
   return normalizeVector(values);
 };
 
+/**
+ * Normalizes a vector to unit length.
+ * Optimized with manual loops to avoid iterator overhead.
+ */
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const length = values.length;
+  if (length === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  let sumSq = 0;
+  for (let i = 0; i < length; i++) {
+    const v = values[i];
+    sumSq += v * v;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sumSq);
+  if (magnitude === 0) {
+    const zeroed = new Array(length);
+    for (let i = 0; i < length; i++) zeroed[i] = 0;
+    return zeroed;
+  }
+
+  const result = new Array(length);
+  for (let i = 0; i < length; i++) {
+    // Retain toFixed(8) for bit-for-bit compatibility
+    result[i] = Number((values[i] / magnitude).toFixed(8));
+  }
+
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
