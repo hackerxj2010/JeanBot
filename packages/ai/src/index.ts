@@ -12,38 +12,73 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+interface CryptoWithHash {
+  hash(
+    algorithm: string,
+    data: string | Uint8Array,
+    encoding?: "hex" | "buffer"
+  ): Uint8Array | string;
+}
+
+/**
+ * Optimized hash calculation using Node 22's one-shot crypto.hash when available.
+ * Expects input to be already normalized if needed.
+ */
+const fastHash = (input: string, encoding: "hex" | "buffer"): string | Buffer => {
+  if (typeof (crypto as unknown as CryptoWithHash).hash === "function") {
+    return (crypto as unknown as CryptoWithHash).hash("sha256", input, encoding) as any;
+  }
+  const hasher = crypto.createHash("sha256").update(input);
+  return (encoding === "hex" ? hasher.digest("hex") : hasher.digest()) as any;
+};
+
+const contentHashFor = (value: string) => {
+  return fastHash(normalizeText(value), "hex") as string;
+};
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  const digest = fastHash(`${seed}:${index}`, "buffer") as Buffer;
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
 
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
+  const hash = fastHash(normalized, "hex") as string;
+
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index++) {
     const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+    values[index] = Number(centered.toFixed(8));
+  }
   return normalizeVector(values);
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const len = values.length;
+  if (len === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+  let sumSq = 0;
+  for (let i = 0; i < len; i++) {
+    const val = values[i];
+    sumSq += val * val;
+  }
+  const magnitude = Math.sqrt(sumSq);
+
+  const result = new Array(len);
   if (magnitude === 0) {
-    return values.map(() => 0);
+    for (let i = 0; i < len; i++) {
+      result[i] = 0;
+    }
+  } else {
+    for (let i = 0; i < len; i++) {
+      result[i] = Number((values[i] / magnitude).toFixed(8));
+    }
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
@@ -219,16 +254,21 @@ export const generateEmbedding = async (
 };
 
 export const cosineSimilarity = (left: number[] | undefined, right: number[] | undefined) => {
-  if (!left || !right || left.length === 0 || right.length === 0 || left.length !== right.length) {
+  if (!left || !right) {
+    return 0;
+  }
+
+  const len = left.length;
+  if (len === 0 || len !== right.length) {
     return 0;
   }
 
   let dot = 0;
   let leftMagnitude = 0;
   let rightMagnitude = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    const leftValue = left[index] ?? 0;
-    const rightValue = right[index] ?? 0;
+  for (let index = 0; index < len; index += 1) {
+    const leftValue = left[index];
+    const rightValue = right[index];
     dot += leftValue * rightValue;
     leftMagnitude += leftValue * leftValue;
     rightMagnitude += rightValue * rightValue;
