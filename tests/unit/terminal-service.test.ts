@@ -44,4 +44,27 @@ describe("TerminalService", () => {
     const watches = await service.listWatches(workspaceId);
     expect(watches.some((record) => record.cwd === cwd)).toBe(true);
   });
+
+  it("prevents sibling directory prefix bypasses in resolveCwd", async () => {
+    const service = new TerminalService();
+    const workspaceId = `terminal-workspace-${Date.now()}`;
+
+    // Use absolute paths outside of the current directory to avoid the "child of project root" fallback
+    const allowedRoot = path.resolve("/tmp/jeanbot-workspace");
+    const siblingPath = path.resolve("/tmp/jeanbot-workspace-leaked");
+
+    const originalRoot = process.env.JEANBOT_ALLOWED_WORKSPACE_ROOT;
+    process.env.JEANBOT_ALLOWED_WORKSPACE_ROOT = allowedRoot;
+
+    try {
+      await expect(service.run({
+        workspaceId,
+        command: "ls",
+        cwd: siblingPath,
+        requestedBy: "terminal-test"
+      })).rejects.toThrow(/outside the allowed workspace root/);
+    } finally {
+      process.env.JEANBOT_ALLOWED_WORKSPACE_ROOT = originalRoot;
+    }
+  });
 });
