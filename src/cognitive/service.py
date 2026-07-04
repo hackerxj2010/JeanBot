@@ -138,6 +138,52 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    def load_mission_result(self, mission_id: str) -> MissionRunResult | None:
+        mission_dir = self._mission_dir(mission_id)
+        run_path = mission_dir / "mission-run.json"
+        if not run_path.exists():
+            return None
+
+        data = json.loads(run_path.read_text(encoding="utf-8"))
+        result_data = data.get("result")
+        if not result_data:
+            return None
+
+        return MissionRunResult(
+            mission_id=result_data["mission_id"],
+            status=result_data["status"],
+            execution_mode=result_data["execution_mode"],
+            verification_summary=result_data["verification_summary"],
+            outputs=result_data["outputs"],
+            memory_updates=result_data["memory_updates"],
+            step_reports=[
+                StepExecutionRecord(
+                    step_id=report["step_id"],
+                    started_at=report["started_at"],
+                    attempts=report["attempts"],
+                    summary=report["summary"],
+                    diagnostics=self._build_diagnostics(report.get("diagnostics", {})),
+                )
+                for report in result_data.get("step_reports", [])
+            ],
+            artifacts=[
+                MissionArtifact(
+                    id=artifact["id"],
+                    kind=artifact["kind"],
+                    title=artifact["title"],
+                    path=artifact["path"],
+                    created_at=artifact["created_at"],
+                    metadata=artifact["metadata"],
+                )
+                for artifact in result_data.get("artifacts", [])
+            ],
+            metrics=result_data["metrics"],
+            gaps=result_data["gaps"],
+            decision_log=result_data["decision_log"],
+            started_at=result_data["started_at"],
+            finished_at=result_data["finished_at"],
+        )
+
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
 
