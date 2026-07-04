@@ -49,12 +49,20 @@ export class LocalJsonStore<T> {
 
   private toPath(key: string) {
     const relative = key
-      .split("/")
+      .split(/[/\\]/)
       .filter(Boolean)
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const base = path.resolve(this.baseDirectory);
+    const resolved = path.resolve(base, `${relative}.json`);
+
+    const relativeFromBase = path.relative(base, resolved);
+    if (relativeFromBase.startsWith("..") || path.isAbsolute(relativeFromBase)) {
+      throw new Error(`Path traversal attempt detected: ${key}`);
+    }
+
+    return resolved;
   }
 
   private readPath(filePath: string) {
