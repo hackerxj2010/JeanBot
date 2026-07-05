@@ -1,0 +1,4 @@
+## 2026-07-05 - [Prefix Bypass and Path Traversal in File/Terminal Guards]
+**Vulnerability:** Guardrail bypasses in `TerminalService` and `LocalJsonStore`. `TerminalService` used `.startsWith(allowedRoot)` which allowed access to sibling directories sharing the same prefix (e.g., `workspace-malicious` when `workspace` is allowed). `LocalJsonStore` lacked strict validation of resolved paths, allowing `../` traversal.
+**Learning:** Simple string prefix checks are insufficient for path validation in Node.js. `path.relative` or exact path comparison after normalization is required to ensure containment.
+**Prevention:** Use the `isSameOrChild` pattern: check if `parent === child` OR `!path.relative(parent, child).startsWith('..') && !path.isAbsolute(relative)`. Always validate resolved absolute paths against a base directory.

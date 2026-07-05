@@ -49,12 +49,19 @@ export class LocalJsonStore<T> {
 
   private toPath(key: string) {
     const relative = key
-      .split("/")
+      .split(/[/\\]/)
       .filter(Boolean)
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const resolved = path.resolve(this.baseDirectory, `${relative}.json`);
+    const base = path.resolve(this.baseDirectory);
+
+    if (resolved !== base && !resolved.startsWith(base + path.sep)) {
+      throw new Error(`JSON store path "${resolved}" is outside the base directory.`);
+    }
+
+    return resolved;
   }
 
   private readPath(filePath: string) {
