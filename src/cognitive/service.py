@@ -138,6 +138,90 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    def list_missions(self) -> list[dict[str, Any]]:
+        missions_dir = Path(self.workspace_root) / ".jeanbot" / "missions"
+        if not missions_dir.exists():
+            return []
+
+        results = []
+        for mission_dir in missions_dir.iterdir():
+            if not mission_dir.is_dir():
+                continue
+            run_file = mission_dir / "mission-run.json"
+            if not run_file.exists():
+                continue
+
+            try:
+                data = json.loads(run_file.read_text(encoding="utf-8"))
+                results.append(
+                    {
+                        "id": data["mission"]["id"],
+                        "title": data["mission"]["title"],
+                        "status": data["result"]["status"],
+                        "updated_at": data["result"]["finished_at"],
+                    }
+                )
+            except Exception:
+                continue
+
+        return sorted(results, key=lambda x: x["updated_at"], reverse=True)
+
+    def load_mission_result(self, mission_id: str) -> MissionRunResult:
+        mission_dir = self._mission_dir(mission_id)
+        path = mission_dir / "mission-run.json"
+        if not path.exists():
+            raise FileNotFoundError(f"Mission result not found for {mission_id}")
+
+        data = json.loads(path.read_text(encoding="utf-8"))
+        res = data["result"]
+
+        reports = [
+            StepExecutionRecord(
+                step_id=item["step_id"],
+                started_at=item["started_at"],
+                attempts=item["attempts"],
+                summary=item["summary"],
+                diagnostics=self._build_diagnostics(item["diagnostics"])
+                if item.get("diagnostics")
+                else None,
+            )
+            for item in res.get("step_reports", [])
+        ]
+
+        artifacts = [
+            MissionArtifact(
+                id=item["id"],
+                kind=item["kind"],
+                title=item["title"],
+                path=item["path"],
+                created_at=item["created_at"],
+                metadata=item.get("metadata", {}),
+            )
+            for item in res.get("artifacts", [])
+        ]
+
+        return MissionRunResult(
+            mission_id=res["mission_id"],
+            status=res["status"],
+            execution_mode=res["execution_mode"],
+            verification_summary=res["verification_summary"],
+            outputs=res["outputs"],
+            memory_updates=res["memory_updates"],
+            step_reports=reports,
+            artifacts=artifacts,
+            metrics=res["metrics"],
+            gaps=res["gaps"],
+            decision_log=res["decision_log"],
+            started_at=res["started_at"],
+            finished_at=res["finished_at"],
+        )
+
+    def load_mission_payload(self, mission_id: str) -> dict[str, Any]:
+        path = self._mission_dir(mission_id) / "mission-payload.json"
+        if not path.exists():
+            raise FileNotFoundError(f"Mission payload not found for {mission_id}")
+        return json.loads(path.read_text(encoding="utf-8"))
+
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
 
