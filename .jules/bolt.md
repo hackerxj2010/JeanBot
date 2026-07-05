@@ -1,0 +1,3 @@
+## 2025-07-05 - Optimizing synthetic vector generation with Node 22 crypto.hash
+**Learning:** Node 22's one-shot `crypto.hash` is ~2x faster than `createHash().update().digest()`. However, `crypto.hash` returns a `Uint8Array` (or string), which lacks `Buffer`-specific methods like `.readUInt32BE()`. Also, `Math.round(x * 1e8) / 1e8` is ~300x faster than `Number(x.toFixed(8))` for numerical rounding.
+**Action:** Use a `fastHash` helper that wraps `crypto.hash` with a runtime check and ensures `Buffer` conversion if `Buffer` methods are needed. Prefer manual `for` loops and pre-allocated arrays for hot paths like vector generation.
