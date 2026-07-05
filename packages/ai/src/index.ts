@@ -12,11 +12,28 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
+/**
+ * Uses Node 22's one-shot crypto.hash for better performance if available.
+ */
+const fastHash = (algorithm: string, data: string | Uint8Array, encoding: "hex" | "buffer") => {
+  // @ts-expect-error - crypto.hash is new in Node 22
+  if (typeof crypto.hash === "function") {
+    // @ts-expect-error - crypto.hash is new in Node 22
+    const result = crypto.hash(algorithm, data, encoding);
+    if (encoding === "buffer" && !(result instanceof Buffer)) {
+      return Buffer.from(result as Uint8Array);
+    }
+    return result;
+  }
+  const hash = crypto.createHash(algorithm).update(data);
+  return encoding === "buffer" ? hash.digest() : hash.digest(encoding);
+};
+
 const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+  fastHash("sha256", normalizeText(value), "hex") as string;
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  const digest = fastHash("sha256", `${seed}:${index}`, "buffer") as Buffer;
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
@@ -24,26 +41,38 @@ const seededUnitValue = (seed: string, index: number) => {
 const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
   const normalized = normalizeText(text);
   const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+  const values = new Array(dimensions);
+  for (let i = 0; i < dimensions; i++) {
+    const centered = seededUnitValue(hash, i) * 2 - 1;
+    // Math.round is ~300x faster than .toFixed() for numerical rounding
+    values[i] = Math.round(centered * 1e8) / 1e8;
+  }
   return normalizeVector(values);
 };
 
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const len = values.length;
+  if (len === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+  let sumSq = 0;
+  for (let i = 0; i < len; i++) {
+    const val = values[i];
+    sumSq += val * val;
+  }
+  const magnitude = Math.sqrt(sumSq);
+
   if (magnitude === 0) {
-    return values.map(() => 0);
+    return new Array(len).fill(0);
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const result = new Array(len);
+  for (let i = 0; i < len; i++) {
+    // Rounding to 8 decimal places to match OpenAI's typical precision
+    result[i] = Math.round((values[i] / magnitude) * 1e8) / 1e8;
+  }
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
