@@ -49,12 +49,20 @@ export class LocalJsonStore<T> {
 
   private toPath(key: string) {
     const relative = key
-      .split("/")
+      .split(/[/\\]/)
       .filter(Boolean)
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const absoluteBase = path.resolve(this.baseDirectory);
+    const absolutePath = path.resolve(absoluteBase, `${relative}.json`);
+    const relativeFromRoot = path.relative(absoluteBase, absolutePath);
+
+    if (relativeFromRoot.startsWith("..") || path.isAbsolute(relativeFromRoot)) {
+      throw new Error(`Path traversal blocked for key "${key}".`);
+    }
+
+    return absolutePath;
   }
 
   private readPath(filePath: string) {
