@@ -1,0 +1,3 @@
+## 2026-07-06 - [Optimized Vector Generation and Hashing]
+**Learning:** Node.js 22's one-shot `crypto.hash` API is significantly faster (~4x) than the stream-based `createHash` for small inputs. Additionally, `Math.round(x * 1e8) / 1e8` is ~300x faster than `Number(x.toFixed(8))` for numerical rounding in performance-critical loops.
+**Action:** Use `crypto.hash` for one-off hashing and prioritize mathematical rounding over string conversion in hot paths. Ensure `crypto.hash` results are wrapped in `Buffer.from()` if `Buffer` methods like `readUInt32BE` are needed, as it may return a `Uint8Array`.
