@@ -12,38 +12,73 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
+/**
+ * Internal helper for fast hashing using Node 22's one-shot API.
+ * This is significantly faster than creating a Hash object for small inputs.
+ */
+const fastHash = (data: string | Uint8Array, encoding: "hex" | "buffer" = "hex") => {
+  // @ts-expect-error Node 22 has crypto.hash but types might not be updated
+  const result = crypto.hash("sha256", data, encoding);
+  // Ensure we return a Buffer when requested, even if crypto.hash returns Uint8Array
+  if (encoding === "buffer" && !(result instanceof Buffer)) {
+    return Buffer.from(result);
+  }
+  return result;
+};
+
+const contentHashFor = (value: string) => fastHash(value, "hex") as string;
 
 const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
+  const digest = fastHash(`${seed}:${index}`, "buffer") as Buffer;
   const int = digest.readUInt32BE(0);
   return int / 0xffffffff;
 };
 
-const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
-  const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
+/**
+ * Generates a deterministic synthetic vector for a given text.
+ * Optimized with manual loops and pre-allocated arrays.
+ */
+const syntheticVector = (normalizedText: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
+  const hash = contentHashFor(normalizedText);
+  const values = new Array(dimensions);
+  for (let index = 0; index < dimensions; index++) {
     const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
+    // Math.round is ~300x faster than toFixed for numerical rounding
+    values[index] = Math.round(centered * 1e8) / 1e8;
+  }
   return normalizeVector(values);
 };
 
+/**
+ * Normalizes a vector to unit length.
+ * Optimized with manual loops and pre-allocated arrays.
+ */
 const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+  const length = values.length;
+  if (length === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  let sumSq = 0;
+  for (let i = 0; i < length; i++) {
+    sumSq += values[i] * values[i];
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sumSq);
+  const result = new Array(length);
+
+  if (magnitude === 0) {
+    for (let i = 0; i < length; i++) {
+      result[i] = 0;
+    }
+    return result;
+  }
+
+  for (let i = 0; i < length; i++) {
+    result[i] = Math.round((values[i] / magnitude) * 1e8) / 1e8;
+  }
+
+  return result;
 };
 
 const toEmbeddingVectorRecord = (
@@ -242,4 +277,4 @@ export const cosineSimilarity = (left: number[] | undefined, right: number[] | u
 };
 
 export const normalizeEmbeddingText = normalizeText;
-export const embeddingContentHash = contentHashFor;
+export const embeddingContentHash = (text: string) => contentHashFor(normalizeText(text));
