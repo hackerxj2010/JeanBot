@@ -49,12 +49,22 @@ export class LocalJsonStore<T> {
 
   private toPath(key: string) {
     const relative = key
-      .split("/")
+      .split(/[/\\]/)
       .filter(Boolean)
       .map(sanitizeSegment)
       .join(path.sep);
 
-    return path.join(this.baseDirectory, `${relative}.json`);
+    const resolved = path.resolve(this.baseDirectory, `${relative}.json`);
+    const base = path.resolve(this.baseDirectory);
+
+    const relativeToRoot = path.relative(base, resolved);
+    const isOutside = relativeToRoot.startsWith("..") || path.isAbsolute(relativeToRoot);
+
+    if (isOutside) {
+      throw new Error(`Access denied: path "${resolved}" is outside the store base directory.`);
+    }
+
+    return resolved;
   }
 
   private readPath(filePath: string) {
