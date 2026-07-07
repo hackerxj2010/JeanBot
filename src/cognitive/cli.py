@@ -36,81 +36,225 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def run_shell(args: argparse.Namespace):
-    try:
-        import readline  # Enable history and line editing
-    except ImportError:
-        pass
+class InteractiveShell:
+    def __init__(self, args: argparse.Namespace):
+        self.args = args
+        self.service = MissionExecutorService(workspace_root=args.workspace_root, mode=args.mode)
+        self.session_id = str(uuid.uuid4())
+        self.history: list[str] = []
+        self.last_mission_id: str | None = None
+        self.session_file = Path(args.workspace_root) / ".jeanbot" / "shell-session.json"
 
-    service = MissionExecutorService(workspace_root=args.workspace_root, mode=args.mode)
-    print(f"JeanBot interactive shell ({args.mode} mode)")
-    print(f"Workspace: {args.workspace_root} ({args.workspace_id})")
-    print("Type 'exit' or 'quit' to end session. Type 'help' for commands.")
+    def _load_session(self):
+        if self.session_file.exists():
+            try:
+                data = json.loads(self.session_file.read_text(encoding="utf-8"))
+                self.history = data.get("history", [])
+                self.last_mission_id = data.get("last_mission_id")
+                try:
+                    import readline
+                    for line in self.history:
+                        readline.add_history(line)
+                except ImportError:
+                    pass
+            except Exception:
+                pass
 
-    last_result = None
-    mission_id = f"shell-{uuid.uuid4().hex[:8]}"
-    history: list[str] = []
+    def _save_session(self):
+        self.session_file.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "history": self.history[-100:],
+            "last_mission_id": self.last_mission_id,
+            "session_id": self.session_id,
+        }
+        self.session_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
-    while True:
+    async def run(self):
         try:
-            line = input("\njeanbot> ").strip()
-            if not line:
-                continue
-            if line.lower() in ("exit", "quit"):
-                break
+            import readline
+        except ImportError:
+            pass
 
-            history.append(line)
+        self._load_session()
+        print(f"\n\033[96mJeanBot Interactive Shell\033[0m ({self.args.mode} mode)")
+        print(f"Workspace: {self.args.workspace_root} ({self.args.workspace_id})")
+        print("Type 'help' for available commands, 'exit' to quit.")
 
-            if line.lower() == "help":
-                print("Commands:")
-                print("  help              Show this help")
-                print("  history           Show command history")
-                print("  exit | quit       Exit shell")
-                print("  <objective>       Plan and execute a mission")
-                print("  refine <feedback> Refine the last mission result with feedback")
-                continue
-
-            if line.lower() == "history":
-                for i, cmd in enumerate(history, 1):
-                    print(f"  {i:3}  {cmd}")
-                continue
-
-            if line.lower().startswith("refine "):
-                if not last_result:
-                    print("Nothing to refine. Run a mission first.")
+        while True:
+            try:
+                line = input("\n\033[1mjeanbot>\033[0m ").strip()
+                if not line:
                     continue
-                feedback = line[7:].strip()
-                objective = (
-                    f"Refine previous mission results based on: {feedback}\n"
-                    f"Previous summary: {last_result.verification_summary}"
-                )
-                title = f"Refinement: {feedback[:30]}..."
-            else:
-                objective = line
-                title = f"Mission: {line[:30]}..."
+                if line.lower() in ("exit", "quit"):
+                    break
 
-            payload = {
-                "mission_id": mission_id,
-                "workspace_id": args.workspace_id,
-                "title": title,
-                "objective": objective,
-                "mode": args.mode,
-            }
+                self.history.append(line)
+                self._save_session()
 
-            print(f"Executing: {title}")
-            last_result = await service.execute_payload(payload)
+                if line.lower() == "help":
+                    self.show_help()
+                elif line.lower() == "history":
+                    self.show_history()
+                elif line.lower() == "missions":
+                    self.show_missions()
+                elif line.lower().startswith("inspect "):
+                    self.inspect_mission(line[8:].strip())
+                elif line.lower() == "artifacts":
+                    self.show_artifacts()
+                elif line.lower().startswith("artifacts "):
+                    self.show_artifacts(line[10:].strip())
+                elif line.lower().startswith("view "):
+                    self.view_artifact(line[5:].strip())
+                elif line.lower().startswith("refine "):
+                    await self.handle_refine(line)
+                else:
+                    await self.handle_mission(line)
 
-            print(f"\nStatus: {last_result.status}")
-            print(f"Summary: {last_result.verification_summary}")
-            if last_result.artifacts:
-                print(f"Artifacts: {len(last_result.artifacts)}")
-                for artifact in last_result.artifacts:
-                    print(f"  - {artifact.title}: {artifact.path}")
+            except (EOFError, KeyboardInterrupt):
+                print("\nSession ended.")
+                break
+            except Exception as e:
+                print(f"\n\033[91mError:\033[0m {e}")
 
-        except KeyboardInterrupt:
-            print("\nInterrupt received, type 'exit' to quit.")
+    def show_help(self):
+        print("\n\033[94mCommands:\033[0m")
+        print("  help              Show this help")
+        print("  history           Show command history")
+        print("  missions          List previous missions")
+        print("  inspect <id>      Show details of a specific mission")
+        print("  artifacts [id]    List artifacts from current or specific mission")
+        print("  view <path>       Display the content of an artifact")
+        print("  exit | quit       Exit shell")
+        print("  <objective>       Plan and execute a mission")
+        print("  refine <feedback> Refine the last mission result with feedback")
+
+    def show_history(self):
+        print("\n\033[94mCommand History:\033[0m")
+        for i, cmd in enumerate(self.history, 1):
+            print(f"  {i:3}  {cmd}")
+
+    def show_missions(self):
+        missions = self.service.list_missions()
+        print("\n\033[94mRecent Missions:\033[0m")
+        if not missions:
+            print("  No missions found.")
+            return
+        for m_id in missions[:10]:
+            marker = "*" if m_id == self.last_mission_id else " "
+            print(f" {marker} {m_id}")
+
+    def inspect_mission(self, mission_id: str):
+        if not mission_id:
+            print("Usage: inspect <mission_id>")
+            return
+        try:
+            data = self.service.load_mission_result(mission_id)
+            mission = data.get("mission", {})
+            result = data.get("result", {})
+            print(f"\n\033[94mMission: {mission_id}\033[0m")
+            print(f"  Title: {mission.get('title')}")
+            print(f"  Objective: {mission.get('objective')}")
+            print(f"  Status: {result.get('status')}")
+            print(f"  Summary: {result.get('verification_summary')}")
         except Exception as e:
-            print(f"\nError: {e}")
+            print(f"Error loading mission: {e}")
+
+    def show_artifacts(self, mission_id: str | None = None):
+        target_id = mission_id or self.last_mission_id
+        if not target_id:
+            print("No mission selected. Run a mission or specify an ID.")
+            return
+        try:
+            data = self.service.load_mission_result(target_id)
+            artifacts = data.get("result", {}).get("artifacts", [])
+            print(f"\n\033[94mArtifacts for {target_id}:\033[0m")
+            if not artifacts:
+                print("  No artifacts found.")
+                return
+            for a in artifacts:
+                icon = "📄" if a.get("kind") == "report" else "📝" if a.get("kind") == "log" else "📦"
+                print(f"  {icon} {a.get('title')} -> {a.get('path')}")
+        except Exception as e:
+            print(f"Error loading artifacts: {e}")
+
+    def view_artifact(self, path: str):
+        if not path:
+            print("Usage: view <artifact_path>")
+            return
+        try:
+            target = Path(path).resolve()
+            root = Path(self.args.workspace_root).resolve()
+            if not target.is_relative_to(root):
+                print(f"Security error: {path} is outside workspace root.")
+                return
+            if not target.exists():
+                print(f"File not found: {path}")
+                return
+            print(f"\n\033[94mViewing: {path}\033[0m")
+            print("-" * 40)
+            print(target.read_text(encoding="utf-8"))
+            print("-" * 40)
+        except Exception as e:
+            print(f"Error reading file: {e}")
+
+    async def handle_mission(self, objective: str):
+        mission_id = f"shell-{uuid.uuid4().hex[:8]}"
+        title = f"Mission: {objective[:30]}..."
+
+        payload = {
+            "mission_id": mission_id,
+            "workspace_id": self.args.workspace_id,
+            "title": title,
+            "objective": objective,
+            "mode": self.args.mode,
+        }
+
+        print(f"Executing: {title}")
+        result = await self.service.execute_payload(payload)
+        self.last_mission_id = result.mission_id
+        self._save_session()
+        self.print_result(result)
+
+    async def handle_refine(self, line: str):
+        if not self.last_mission_id:
+            print("Nothing to refine. Run a mission first.")
+            return
+
+        try:
+            last_result_data = self.service.load_mission_result(self.last_mission_id)
+            verification_summary = last_result_data.get("result", {}).get("verification_summary", "N/A")
+        except Exception:
+            verification_summary = "N/A"
+
+        feedback = line[7:].strip()
+        objective = (
+            f"Refine previous mission results based on: {feedback}\n"
+            f"Previous summary: {verification_summary}"
+        )
+        title = f"Refinement: {feedback[:30]}..."
+
+        payload = {
+            "mission_id": f"refine-{uuid.uuid4().hex[:8]}",
+            "workspace_id": self.args.workspace_id,
+            "title": title,
+            "objective": objective,
+            "mode": self.args.mode,
+        }
+
+        print(f"Executing: {title}")
+        result = await self.service.execute_payload(payload)
+        self.last_mission_id = result.mission_id
+        self._save_session()
+        self.print_result(result)
+
+    def print_result(self, result):
+        status_color = "\033[92m" if result.status == "completed" else "\033[93m"
+        print(f"\nStatus: {status_color}{result.status}\033[0m")
+        print(f"Summary: {result.verification_summary}")
+        if result.artifacts:
+            print(f"Artifacts: {len(result.artifacts)}")
+            for artifact in result.artifacts:
+                print(f"  - {artifact.title}: {artifact.path}")
 
 
 async def run_command(args: argparse.Namespace) -> dict:
@@ -120,7 +264,8 @@ async def run_command(args: argparse.Namespace) -> dict:
         return {"command": "write-template", "output": str(Path(path))}
 
     if args.command == "shell":
-        await run_shell(args)
+        shell = InteractiveShell(args)
+        await shell.run()
         return {"command": "shell", "status": "exited"}
 
     service = MissionExecutorService(workspace_root=args.workspace_root)
