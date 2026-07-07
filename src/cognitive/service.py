@@ -138,6 +138,24 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    def list_missions(self) -> list[str]:
+        missions_dir = Path(self.workspace_root) / ".jeanbot" / "missions"
+        if not missions_dir.exists():
+            return []
+        return sorted([d.name for d in missions_dir.iterdir() if d.is_dir()], reverse=True)
+
+    def load_mission_result(self, mission_id: str) -> dict[str, Any]:
+        path = self._mission_dir(mission_id) / "mission-run.json"
+        if not path.exists():
+            raise ValueError(f"Mission result not found: {mission_id}")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def load_mission_payload(self, mission_id: str) -> dict[str, Any]:
+        path = self._mission_dir(mission_id) / "mission-payload.json"
+        if not path.exists():
+            raise ValueError(f"Mission payload not found: {mission_id}")
+        return json.loads(path.read_text(encoding="utf-8"))
+
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
 
