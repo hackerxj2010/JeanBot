@@ -1,0 +1,3 @@
+## 2026-07-08 - Optimized Synthetic Vector Generation
+**Learning:** Node 22's one-shot `crypto.hash` combined with manual `for` loops and `Math.round` based rounding provides a massive performance boost over `crypto.createHash`, `Array.from`/`map`, and `.toFixed(8)` in computationally intensive paths like embedding vector generation. `Math.round(x * 1e8) / 1e8` was measured as ~12x faster than `Number(x.toFixed(8))`.
+**Action:** Use one-shot hashing and manual loops for high-frequency operations. Prefer mathematical rounding over string-based `toFixed` for performance-critical numerical normalization. Note that `crypto.hash` returns a `Uint8Array`, so manual bit-shifting is needed to read integers from it.

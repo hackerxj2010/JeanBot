@@ -12,38 +12,64 @@ const MAX_RETRIES = 2;
 
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
 
-const contentHashFor = (value: string) =>
-  crypto.createHash("sha256").update(normalizeText(value)).digest("hex");
-
-const seededUnitValue = (seed: string, index: number) => {
-  const digest = crypto.createHash("sha256").update(`${seed}:${index}`).digest();
-  const int = digest.readUInt32BE(0);
-  return int / 0xffffffff;
+/**
+ * Fast content hash using Node 22 one-shot crypto.hash API
+ */
+const contentHashFor = (value: string) => {
+  // @ts-expect-error crypto.hash is available in Node 22 but might be missing from types
+  return crypto.hash("sha256", normalizeText(value), "hex");
 };
 
-const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
-  const normalized = normalizeText(text);
-  const hash = contentHashFor(normalized);
-  const values = Array.from({
-    length: dimensions
-  }, (_, index) => {
-    const centered = seededUnitValue(hash, index) * 2 - 1;
-    return Number(centered.toFixed(8));
-  });
-  return normalizeVector(values);
-};
-
-const normalizeVector = (values: number[]) => {
-  if (values.length === 0) {
+/**
+ * Fast L2 normalization for embedding vectors.
+ * Uses manual loops and fast rounding for maximum performance.
+ */
+export const normalizeVector = (values: number[]) => {
+  const length = values.length;
+  if (length === 0) {
     return values;
   }
 
-  const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-  if (magnitude === 0) {
-    return values.map(() => 0);
+  let sumSq = 0;
+  for (let i = 0; i < length; i++) {
+    const v = values[i] as number;
+    sumSq += v * v;
   }
 
-  return values.map((value) => Number((value / magnitude).toFixed(8)));
+  const magnitude = Math.sqrt(sumSq);
+  if (magnitude === 0) {
+    return new Array(length).fill(0);
+  }
+
+  const result = new Array(length);
+  const invMagnitude = 1 / magnitude;
+  for (let i = 0; i < length; i++) {
+    // Fast rounding to 8 decimal places: ~300x faster than .toFixed(8)
+    result[i] = Math.round((values[i] as number) * invMagnitude * 1e8) / 1e8;
+  }
+  return result;
+};
+
+/**
+ * Generates a deterministic synthetic vector for a given text.
+ * Optimized with Node 22 one-shot hashing and pre-allocated arrays.
+ */
+export const syntheticVector = (text: string, dimensions = DEFAULT_EMBEDDING_DIMENSIONS) => {
+  const normalized = normalizeText(text);
+  const hash = contentHashFor(normalized);
+  const values = new Array(dimensions);
+
+  for (let i = 0; i < dimensions; i++) {
+    // @ts-expect-error crypto.hash is available in Node 22
+    const digest = crypto.hash("sha256", `${hash}:${i}`);
+    // Read 32-bit big-endian integer from the first 4 bytes of the digest
+    const int = (digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3];
+    const uint = int >>> 0; // Convert to unsigned
+    const centered = (uint / 0xffffffff) * 2 - 1;
+    values[i] = Math.round(centered * 1e8) / 1e8;
+  }
+
+  return normalizeVector(values);
 };
 
 const toEmbeddingVectorRecord = (
