@@ -138,6 +138,49 @@ class MissionExecutorService:
         self._persist_run_summary(bundle, result)
         return result
 
+    def list_missions(self) -> list[dict[str, Any]]:
+        missions_root = Path(self.workspace_root) / ".jeanbot" / "missions"
+        if not missions_root.exists():
+            return []
+
+        missions = []
+        for mission_dir in missions_root.iterdir():
+            if not mission_dir.is_dir():
+                continue
+            run_summary_path = mission_dir / "mission-run.json"
+            if not run_summary_path.exists():
+                continue
+            try:
+                summary = json.loads(run_summary_path.read_text(encoding="utf-8"))
+                missions.append({
+                    "id": mission_dir.name,
+                    "title": summary.get("mission", {}).get("title", "Untitled"),
+                    "status": summary.get("result", {}).get("status", "unknown"),
+                    "finished_at": summary.get("result", {}).get("finished_at"),
+                })
+            except Exception:
+                continue
+
+        return sorted(missions, key=lambda m: m.get("finished_at") or "", reverse=True)
+
+    def load_mission_result(self, mission_id: str) -> dict[str, Any]:
+        missions_root = Path(self.workspace_root) / ".jeanbot" / "missions"
+        path = (missions_root / mission_id / "mission-run.json").resolve()
+        if not path.is_relative_to(missions_root.resolve()):
+            raise ValueError(f"Invalid mission ID: {mission_id}")
+        if not path.exists():
+            raise FileNotFoundError(f"Mission result not found: {mission_id}")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def load_mission_payload(self, mission_id: str) -> dict[str, Any]:
+        missions_root = Path(self.workspace_root) / ".jeanbot" / "missions"
+        path = (missions_root / mission_id / "mission-payload.json").resolve()
+        if not path.is_relative_to(missions_root.resolve()):
+            raise ValueError(f"Invalid mission ID: {mission_id}")
+        if not path.exists():
+            raise FileNotFoundError(f"Mission payload not found: {mission_id}")
+        return json.loads(path.read_text(encoding="utf-8"))
+
     def load_payload(self, path: str) -> dict[str, Any]:
         return json.loads(Path(path).read_text(encoding="utf-8"))
 
